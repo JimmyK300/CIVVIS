@@ -325,6 +325,76 @@ class Supervisor:
             self.log(f"=== FINISHED EVAL: {name} rc={rc} in {(time.perf_counter()-t0)/60:.1f}m ===")
         return rc == 0
 
+    def run_diag_stage(
+        self,
+        *,
+        name: str,
+        checkpoints: List[Path],
+        teacher: str,
+        num_games: int = 64,
+        hard_wall_minutes: float = 15.0,
+    ) -> bool:
+        """Non-critical post-run BC accuracy diagnostic stage (never fails the run)."""
+        existing = [str(p) for p in checkpoints if p.is_file()]
+        if not existing:
+            self.log(f"SKIPPING {name}: no checkpoints exist.")
+            return False
+
+        t0 = time.perf_counter()
+        deadline = t0 + hard_wall_minutes * 60.0
+        self.log(
+            f"=== START DIAG: {name} | ckpts={[Path(x).name for x in existing]} | "
+            f"games={num_games} | hard_wall={hard_wall_minutes:.1f}m ==="
+        )
+        cmd = [
+            PYTHON_EXE,
+            "-u",
+            str(RL_DIR / "scripts" / "diagnose_bc_accuracy.py"),
+            "--checkpoints",
+            *existing,
+            "--expert",
+            teacher,
+            "--num-games",
+            str(num_games),
+            "--start-seed",
+            "900000",
+            "--batch-size",
+            "64",
+            "--log-file",
+            str(self.log_path),
+        ]
+        err_fp = open(self.stderr_path, "a", encoding="utf-8", buffering=1)
+        err_fp.write(
+            f"\n=== [{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] START DIAG {name} ===\n"
+        )
+        err_fp.flush()
+        rc = -1
+        proc_pid = -1
+        try:
+            proc = subprocess.Popen(cmd, cwd=str(RL_DIR), stdout=subprocess.DEVNULL, stderr=err_fp)
+            proc_pid = proc.pid
+            self.log(f"Spawned {name} pid={proc.pid} (stderr={self.stderr_path.name})")
+            while proc.poll() is None:
+                if time.perf_counter() >= deadline:
+                    self.log(f"HARD WALL TIMEOUT on {name} (pid={proc.pid}); killing tree.")
+                    _kill_tree(proc.pid)
+                    rc = proc.wait()
+                    return False
+                time.sleep(5.0)
+            rc = proc.wait()
+        except Exception as exc:
+            self.log(f"Non-critical DIAG error on {name}: {exc}")
+            return False
+        finally:
+            err_fp.write(
+                f"=== [{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] END DIAG {name} pid={proc_pid} rc={rc} ===\n"
+            )
+            err_fp.flush()
+            err_fp.close()
+
+        self.log(f"=== FINISHED DIAG: {name} rc={rc} in {(time.perf_counter()-t0)/60:.1f}m ===")
+        return rc == 0
+
 
 def main():
     parser = argparse.ArgumentParser(description="External supervisor for overnight streaming BC")
@@ -572,6 +642,22 @@ def main():
                 "--output", str(RL_DIR / "results" / f"eval_{args.teacher}_arm2_locked200.json"),
             ],
             hard_wall_minutes=60.0,
+        )
+
+        # Stage 5 (non-critical): Held-out BC accuracy diagnostic on both best checkpoints
+        arm1_best = RL_DIR / "checkpoints" / f"bc_{args.teacher}_arm1_best.pt"
+        arm1_last = RL_DIR / "checkpoints" / f"bc_{args.teacher}_arm1_last.pt"
+        arm2_best = RL_DIR / "checkpoints" / f"bc_{args.teacher}_arm2_4x_best.pt"
+        arm2_last = RL_DIR / "checkpoints" / f"bc_{args.teacher}_arm2_4x_last.pt"
+        sup.run_diag_stage(
+            name=f"POST_DIAG_64G_{args.teacher}",
+            checkpoints=[
+                arm1_best if arm1_best.is_file() else arm1_last,
+                arm2_best if arm2_best.is_file() else arm2_last,
+            ],
+            teacher=args.teacher,
+            num_games=64,
+            hard_wall_minutes=15.0,
         )
 
         sup.log("=== ALL OVERNIGHT STAGES COMPLETE ===")
