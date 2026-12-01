@@ -22,8 +22,12 @@ use civvis::ai::{Ai, BasicAi};
 use civvis::elo::builtin_send_ai;
 use civvis::game::{Action, Game, GameOptions, UnitDelta};
 use civvis::hex;
-use civvis::obs_tensor::{obs_tensor, PLANES};
-use civvis::setup::{turn_structure_from_id, GameSpeed, MapScript, MapSize, MapTopology, TurnStructure};
+use civvis::obs::visibility;
+use civvis::obs_tensor::{obs_tensor, PLANES as BASE_PLANES};
+use civvis::setup::{
+    turn_structure_from_id, GameSpeed, MapScript, MapSize, MapTopology, TacticsEra, TacticsRules,
+    TurnStructure,
+};
 use civvis::simultaneous::{
     commit_cycle, plan_prepared_seat, prepare_cycle, PreparedCycle, SimultaneousCensus,
 };
@@ -40,10 +44,25 @@ pub const ENTITY_UNIT: i8 = 2;
 
 pub const ENTITY_TYPE_NAMES: [&str; 3] = ["civilization", "city", "unit"];
 
-/// Per-unit feature vector width in `EntityObs::unit_features`.
-pub const UNIT_FEATURE_DIM: usize = 10;
-/// Per-city feature vector width in `EntityObs::city_features`.
-pub const CITY_FEATURE_DIM: usize = 10;
+/// 8 extra fog-honest spatial planes appended onto `civvis::obs_tensor::PLANES` (25 + 8 = 33).
+pub const EXTRA_PLANES: [&str; 8] = [
+    "tile_food",
+    "tile_prod",
+    "tile_gold",
+    "tile_science",
+    "tile_culture",
+    "fresh_water",
+    "coastal",
+    "passable",
+];
+
+pub const TOTAL_PLANES: usize = BASE_PLANES.len() + EXTRA_PLANES.len(); // 33
+pub const GLOBAL_DIM: usize = 43 + 9; // 52
+
+/// Per-unit feature vector width in `ObservationData::unit_features`.
+pub const UNIT_FEATURE_DIM: usize = 14;
+/// Per-city feature vector width in `ObservationData::city_features`.
+pub const CITY_FEATURE_DIM: usize = 15;
 
 /// Configuration for a deterministic CIVVIS RL environment.
 #[derive(Clone, Debug)]
@@ -65,6 +84,17 @@ pub struct EnvConfig {
     pub randomize_civs: bool,
     pub max_actions_per_turn: usize,
     pub include_action_features: bool,
+    // Phase 2 Tactical Arena & Era setup knobs
+    pub start_era: usize,
+    pub tactics_cities: Option<u8>,
+    pub tactics_production: Option<u32>,
+    pub tactics_gold: Option<u32>,
+    pub tactics_turns_per_tech: Option<u32>,
+    pub tactics_fog: Option<bool>,
+    pub tactics_flag: Option<bool>,
+    pub tactics_heal: Option<bool>,
+    pub tactics_era: Option<String>,
+    pub tactics_unique_units: Option<bool>,
 }
 
 impl Default for EnvConfig {
@@ -87,6 +117,49 @@ impl Default for EnvConfig {
             randomize_civs: false,
             max_actions_per_turn: 256,
             include_action_features: true,
+            start_era: 0,
+            tactics_cities: None,
+            tactics_production: None,
+            tactics_gold: None,
+            tactics_turns_per_tech: None,
+            tactics_fog: None,
+            tactics_flag: None,
+            tactics_heal: None,
+            tactics_era: None,
+            tactics_unique_units: None,
+        }
+    }
+}
+
+pub fn parse_tactics_era(spec: &str) -> Result<TacticsEra, String> {
+    match spec {
+        "start" => Ok(TacticsEra::Start),
+        "random" => Ok(TacticsEra::Random),
+        "ancient" => Ok(TacticsEra::Fixed(0)),
+        "classical" => Ok(TacticsEra::Fixed(1)),
+        "medieval" => Ok(TacticsEra::Fixed(2)),
+        "renaissance" => Ok(TacticsEra::Fixed(3)),
+        "industrial" => Ok(TacticsEra::Fixed(4)),
+        "modern" => Ok(TacticsEra::Fixed(5)),
+        "atomic" => Ok(TacticsEra::Fixed(6)),
+        "information" => Ok(TacticsEra::Fixed(7)),
+        "future" => Ok(TacticsEra::Fixed(8)),
+        other => {
+            if let Some(rest) = other.strip_prefix("fixed:") {
+                let era = rest
+                    .parse::<usize>()
+                    .map_err(|_| format!("invalid tactics_era `{other}`"))?;
+                Ok(TacticsEra::Fixed(era))
+            } else if let Some(rest) = other.strip_prefix("pool:") {
+                let mask = rest
+                    .parse::<u16>()
+                    .map_err(|_| format!("invalid tactics_era `{other}`"))?;
+                Ok(TacticsEra::Pool(mask))
+            } else {
+                Err(format!(
+                    "unknown tactics_era `{other}`; expected start, random, era name (ancient..future), fixed:<n>, or pool:<mask>"
+                ))
+            }
         }
     }
 }
@@ -174,6 +247,39 @@ pub fn build_game_options(cfg: &EnvConfig, seed: u64) -> Result<GameOptions, Str
     opts.handicap_exempt = exempt;
     opts.civs = cfg.civs.clone();
     opts.randomize_civs = cfg.randomize_civs;
+    opts.start_era = cfg.start_era;
+    let mut tactics = TacticsRules::default();
+    if let Some(v) = cfg.tactics_cities {
+        tactics.cities = v;
+    }
+    if let Some(v) = cfg.tactics_production {
+        tactics.production = v;
+    }
+    if let Some(v) = cfg.tactics_gold {
+        tactics.gold = v;
+    }
+    if let Some(v) = cfg.tactics_turns_per_tech {
+        tactics.turns_per_tech = v;
+    }
+    if let Some(v) = cfg.tactics_fog {
+        tactics.fog = v;
+    }
+    if let Some(v) = cfg.tactics_flag {
+        tactics.flag = v;
+    }
+    if let Some(v) = cfg.tactics_heal {
+        tactics.heal = v;
+    }
+    if let Some(v) = cfg.tactics_unique_units {
+        tactics.unique_units = v;
+    }
+    if let Some(ref era_str) = cfg.tactics_era {
+        tactics.era = parse_tactics_era(era_str)?;
+    }
+    if let Some(mt) = cfg.max_turns {
+        tactics.turn_limit = mt;
+    }
+    opts.tactics = tactics.for_script(map_script);
     Ok(opts)
 }
 
@@ -302,6 +408,7 @@ pub struct ObservationData {
     pub score: i64,
     pub alive: bool,
     pub done: bool,
+    pub wraps_east_west: bool,
 }
 
 /// Encoded legal action set for the current decision point.
@@ -588,15 +695,146 @@ impl CivvisEnvCore {
         }
     }
 
-    /// Build fog-honest spatial + global + entity observations for the RL seat.
+    /// Build fog-honest spatial (33 planes) + global (52 scalars) + entity observations for the RL seat.
     pub fn observe(&self) -> ObservationData {
         let g = self.active_world();
         let pid = self.cfg.rl_seat;
         let tensor = obs_tensor(g, pid);
         let w = tensor.width as usize;
         let h = tensor.height as usize;
+        let area = w * h;
 
-        // Own units (sorted by id for strict determinism)
+        // Append 8 extra fog-honest spatial planes onto the 25 base planes (33 total).
+        let (vis, explored) = visibility(g, pid);
+        let mut planes = Vec::with_capacity(TOTAL_PLANES * area);
+        planes.extend_from_slice(&tensor.data);
+        let base_extra = planes.len();
+        planes.resize(TOTAL_PLANES * area, 0.0f32);
+
+        let tile_at = |p: Pos| -> Option<&civvis::world::Tile> {
+            if vis.contains(&p) {
+                g.map.get(p)
+            } else {
+                g.players[pid]
+                    .remembered_tiles
+                    .get(&p)
+                    .map(|m| &m.tile)
+                    .or_else(|| g.map.get(p))
+            }
+        };
+
+        for pos in &explored {
+            let Some(tile) = tile_at(*pos) else {
+                continue;
+            };
+            let canon = hex::canon(*pos, g.map.width);
+            let (col, row) = hex::axial_to_offset(canon.0, canon.1);
+            if col < 0 || row < 0 || (col as usize) >= w || (row as usize) >= h {
+                continue;
+            }
+            let cell = row as usize * w + col as usize;
+
+            // Redact unrevealed resources & pillaged improvements so yields never leak fog/tech.
+            let mut redacted = tile.clone();
+            if redacted
+                .resource
+                .as_deref()
+                .is_some_and(|res| !g.resource_visible_to(pid, res))
+            {
+                redacted.resource = None;
+            }
+            if redacted.pillaged {
+                redacted.improvement = None;
+            }
+            let ty = g.rules.worked_tile_yields(&redacted);
+            planes[base_extra + 0 * area + cell] = (ty.food as f32 / 8.0).clamp(0.0, 1.0);
+            planes[base_extra + 1 * area + cell] = (ty.production as f32 / 8.0).clamp(0.0, 1.0);
+            planes[base_extra + 2 * area + cell] = (ty.gold as f32 / 10.0).clamp(0.0, 1.0);
+            planes[base_extra + 3 * area + cell] = (ty.science as f32 / 8.0).clamp(0.0, 1.0);
+            planes[base_extra + 4 * area + cell] = (ty.culture as f32 / 8.0).clamp(0.0, 1.0);
+
+            let fresh = tile.has_river()
+                || g.nbrs(*pos).into_iter().any(|n| {
+                    explored.contains(&n)
+                        && tile_at(n).is_some_and(|t| {
+                            t.terrain == "lake" || t.feature.as_deref() == Some("oasis")
+                        })
+                });
+            if fresh {
+                planes[base_extra + 5 * area + cell] = 1.0;
+            }
+            if !g.rules.is_water(tile)
+                && g.nbrs(*pos).into_iter().any(|n| {
+                    explored.contains(&n)
+                        && tile_at(n)
+                            .is_some_and(|t| matches!(t.terrain.as_str(), "coast" | "ocean"))
+                })
+            {
+                planes[base_extra + 6 * area + cell] = 1.0;
+            }
+            if g.rules.is_passable(tile) {
+                planes[base_extra + 7 * area + cell] = 1.0;
+            }
+        }
+
+        // Append 9 extra empire global scalars (43 + 9 = 52 total).
+        let p = &g.players[pid];
+        let mut global = Vec::with_capacity(GLOBAL_DIM);
+        global.extend_from_slice(&tensor.global);
+        let has_active_research = if p.research.is_some() { 1.0 } else { 0.0 };
+        let has_active_civic = if p.civic.is_some() { 1.0 } else { 0.0 };
+        let research_pct = p
+            .research
+            .as_deref()
+            .map_or(0.0, |t| (p.research_progress / g.tech_cost(t).max(1.0)) as f32)
+            .clamp(0.0, 1.0);
+        let civic_pct = p
+            .civic
+            .as_deref()
+            .map_or(0.0, |c| (p.civic_progress / g.civic_cost(c).max(1.0)) as f32)
+            .clamp(0.0, 1.0);
+        let era_score_norm = (p.era_score as f32 / 25.0).clamp(0.0, 4.0);
+        let settler_count = (g
+            .units
+            .values()
+            .filter(|u| u.owner == pid && u.kind.as_str() == "settler")
+            .count() as f32
+            / 5.0)
+            .clamp(0.0, 2.0);
+        let builder_count = (g
+            .units
+            .values()
+            .filter(|u| u.owner == pid && u.kind.as_str() == "builder")
+            .count() as f32
+            / 8.0)
+            .clamp(0.0, 2.0);
+        let active_war_count = (g
+            .players
+            .iter()
+            .filter(|o| o.id != pid && o.alive && o.id < self.cfg.players && g.is_at_war(pid, o.id))
+            .count() as f32
+            / 7.0)
+            .clamp(0.0, 1.0);
+        let city_idle_count = (g
+            .cities
+            .values()
+            .filter(|c| c.owner == pid && c.queue.is_empty())
+            .count() as f32
+            / 12.0)
+            .clamp(0.0, 2.0);
+        global.extend_from_slice(&[
+            has_active_research,
+            has_active_civic,
+            research_pct,
+            civic_pct,
+            era_score_norm,
+            settler_count,
+            builder_count,
+            active_war_count,
+            city_idle_count,
+        ]);
+
+        // Own units (sorted by id for strict determinism) — 14 features/unit
         let mut units: Vec<_> = g.units.values().filter(|u| u.owner == pid).collect();
         units.sort_by_key(|u| u.id);
         let mut unit_ids = Vec::with_capacity(units.len());
@@ -608,6 +846,14 @@ impl CivvisEnvCore {
             let max_moves = spec.map_or(2.0, |s| s.moves.max(1.0));
             let range = spec.map_or(0, |s| s.range);
             let is_mil = spec.map_or(false, |s| s.strength > 0.0 || s.ranged_strength > 0.0);
+            let is_settler = if u.kind.as_str() == "settler" { 1.0 } else { 0.0 };
+            let is_builder = if u.kind.as_str() == "builder" { 1.0 } else { 0.0 };
+            let is_ranged = if spec.is_some_and(|s| s.has_ranged_attack() && !s.siege) {
+                1.0
+            } else {
+                0.0
+            };
+            let is_siege = if spec.is_some_and(|s| s.siege) { 1.0 } else { 0.0 };
             let strength = g.unit_strength(u, false);
             unit_ids.push(u.id as i64);
             unit_features.extend_from_slice(&[
@@ -621,10 +867,14 @@ impl CivvisEnvCore {
                 if u.acted { 0.0 } else { 1.0 },
                 (u.charges as f32 / 6.0).clamp(0.0, 1.0),
                 (u.level as f32 / 5.0).clamp(0.0, 1.0),
+                is_settler,
+                is_builder,
+                is_ranged,
+                is_siege,
             ]);
         }
 
-        // Own cities (sorted by id for strict determinism)
+        // Own cities (sorted by id for strict determinism) — 15 features/city
         let mut cities: Vec<_> = g.cities.values().filter(|c| c.owner == pid).collect();
         cities.sort_by_key(|c| c.id);
         let mut city_ids = Vec::with_capacity(cities.len());
@@ -633,6 +883,21 @@ impl CivvisEnvCore {
             let canon = hex::canon(c.pos, g.map.width);
             let (col, row) = hex::axial_to_offset(canon.0, canon.1);
             let strength = g.city_strength(c.id);
+            let (build_pct, eta_norm) = if let Some(item) = c.queue.first() {
+                let cost = g.item_cost_for_city(pid, c.id, item).max(1.0);
+                let pct = (c.production / cost) as f32;
+                let rem = (cost - c.production).max(0.0);
+                let mult = g.item_prod_mult(pid, c.id, Some(item)).max(0.1);
+                let prod_rate = (g.city_yields(c.id).production * mult).max(0.5);
+                let eta = (rem / prod_rate) as f32;
+                (pct.clamp(0.0, 1.0), (eta / 30.0).clamp(0.0, 2.0))
+            } else {
+                (0.0, 0.0)
+            };
+            let district_count = (c.districts.len() as f32 / 8.0).clamp(0.0, 2.0);
+            let amenity_surplus = (g.city_amenity_surplus(c) as f32 / 6.0).clamp(-1.0, 1.0);
+            let housing_headroom = (g.city_housing_headroom(c) as f32 / 6.0).clamp(-1.0, 1.0);
+
             city_ids.push(c.id as i64);
             city_features.extend_from_slice(&[
                 col as f32 / w.max(1) as f32,
@@ -645,15 +910,20 @@ impl CivvisEnvCore {
                 if c.queue.is_empty() { 0.0 } else { 1.0 },
                 (c.buildings.len() as f32 / 15.0).clamp(0.0, 2.0),
                 (c.production as f32 / 200.0).clamp(0.0, 2.0),
+                build_pct,
+                eta_norm,
+                district_count,
+                amenity_surplus,
+                housing_headroom,
             ]);
         }
 
         ObservationData {
             width: w,
             height: h,
-            num_planes: PLANES.len(),
-            planes: tensor.data,
-            global: tensor.global,
+            num_planes: TOTAL_PLANES,
+            planes,
+            global,
             unit_ids,
             unit_features,
             city_ids,
@@ -663,6 +933,7 @@ impl CivvisEnvCore {
             score: g.score(pid),
             alive: self.game.players[pid].alive,
             done: self.is_done(),
+            wraps_east_west: g.map.wraps_east_west(),
         }
     }
 
@@ -1114,6 +1385,170 @@ pub fn action_kinds() -> &'static [&'static str] {
     &KINDS
 }
 
-pub fn plane_names() -> &'static [&'static str] {
-    &PLANES
+pub fn plane_names() -> Vec<&'static str> {
+    let mut out = Vec::with_capacity(TOTAL_PLANES);
+    out.extend_from_slice(&BASE_PLANES);
+    out.extend_from_slice(&EXTRA_PLANES);
+    out
+}
+
+/// One Behavior Cloning expert supervision sample `(obs, legal, action_idx)`.
+#[derive(Clone, Debug)]
+pub struct ExpertSample {
+    pub obs: ObservationData,
+    pub legal: LegalActionsData,
+    pub action_idx: usize,
+    pub turn: u32,
+}
+
+/// Complete recorded expert episode for BC warm-start.
+#[derive(Clone, Debug)]
+pub struct ExpertEpisode {
+    pub seed: u64,
+    pub ai_spec: String,
+    pub turns: u32,
+    pub rl_won: bool,
+    pub rl_score: i64,
+    pub rival_score: i64,
+    pub matched_actions: usize,
+    pub unmatched_actions: usize,
+    pub samples: Vec<ExpertSample>,
+}
+
+impl CivvisEnvCore {
+    /// Record one complete episode played by built-in expert `ai_spec` (`jack`,
+    /// `stock`, etc.) on the RL seat, matching every expert decision (including
+    /// decomposing `Action::MoveTo` into 1-hex `Action::Move` hops) against the
+    /// exact `legal_actions()` list for clean Behavior Cloning supervision.
+    pub fn record_expert_episode(
+        &mut self,
+        ai_spec: &str,
+        seed: u64,
+        max_samples: usize,
+    ) -> Result<ExpertEpisode, String> {
+        self.reset(Some(seed))?;
+        let rl_seat = self.cfg.rl_seat;
+        let mut agent = build_ai_by_name(ai_spec, seed ^ 0x4558_5045_5254_0000u64)?;
+        let mut samples = Vec::new();
+        let mut matched_actions = 0usize;
+        let mut unmatched_actions = 0usize;
+
+        while !self.is_done() && samples.len() < max_samples {
+            // Shadow-plan the expert's full turn on a clone of the active world
+            let mut shadow = self.active_world().clone();
+            let mark = shadow.log.len();
+            agent.take_turn(&mut shadow, rl_seat);
+            let mut plan_actions: Vec<Action> = shadow
+                .log
+                .since(mark)
+                .take_while(|(pid, _)| *pid == rl_seat)
+                .filter(|(_, a)| !matches!(a, Action::EndTurn))
+                .map(|(_, a)| a.clone())
+                .collect();
+            plan_actions.push(Action::EndTurn);
+
+            for expert_act in plan_actions {
+                if self.is_done() || samples.len() >= max_samples {
+                    break;
+                }
+                // Decompose `Action::MoveTo { unit, to }` into greedy 1-hex `Action::Move` steps
+                // matching `legal_actions()`.
+                if let Action::MoveTo { unit, to } = expert_act {
+                    for _hop in 0..16 {
+                        if self.is_done() || samples.len() >= max_samples {
+                            break;
+                        }
+                        let cur_pos = match self.active_world().units.get(&unit) {
+                            Some(u) if u.owner == rl_seat && u.moves_left > 0.0 && u.pos != to => {
+                                u.pos
+                            }
+                            _ => break,
+                        };
+                        let cur_dist = hex::wdistance(cur_pos, to, self.active_world().map.width);
+                        let legal = self.legal_actions(Some(true));
+                        let best_move = self
+                            .cached_actions
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(idx, a)| match a {
+                                Action::Move { unit: u, to: next } if *u == unit => {
+                                    let d = hex::wdistance(*next, to, self.active_world().map.width);
+                                    Some((d, idx))
+                                }
+                                _ => None,
+                            })
+                            .min_by_key(|(d, _)| *d);
+                        if let Some((best_d, idx)) = best_move {
+                            if best_d < cur_dist {
+                                let obs = self.observe();
+                                let turn = obs.turn;
+                                samples.push(ExpertSample {
+                                    obs,
+                                    legal,
+                                    action_idx: idx,
+                                    turn,
+                                });
+                                matched_actions += 1;
+                                let _ = self.step(idx)?;
+                                continue;
+                            }
+                        }
+                        break;
+                    }
+                    continue;
+                }
+
+                let legal = self.legal_actions(Some(true));
+                if let Some(idx) = self.cached_actions.iter().position(|a| a == &expert_act) {
+                    let obs = self.observe();
+                    let turn = obs.turn;
+                    samples.push(ExpertSample {
+                        obs,
+                        legal,
+                        action_idx: idx,
+                        turn,
+                    });
+                    matched_actions += 1;
+                    let _ = self.step(idx)?;
+                } else {
+                    // Rare AI action outside `legal_actions()` — apply directly so state stays synced.
+                    unmatched_actions += 1;
+                    self.actions_valid = false;
+                    self.cached_actions.clear();
+                    match self.game.turn_structure {
+                        TurnStructure::Sequential => {
+                            let _ = self.game.apply(rl_seat, &expert_act);
+                        }
+                        TurnStructure::Simultaneous => {
+                            if let Some(sim) = self.active_sim.as_mut() {
+                                if sim.rl_world.apply(rl_seat, &expert_act).is_ok() {
+                                    sim.rl_actions.push(expert_act);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let rl_score = self.game.score(rl_seat);
+        let rival_score = (0..self.cfg.players)
+            .filter(|&p| p != rl_seat)
+            .map(|p| self.game.score(p))
+            .max()
+            .unwrap_or(0);
+        let rl_won = self.game.is_finished() && self.game.winning_players().contains(&rl_seat);
+
+        Ok(ExpertEpisode {
+            seed,
+            ai_spec: ai_spec.to_string(),
+            turns: self.game.reported_turn(),
+            rl_won,
+            rl_score,
+            rival_score,
+            matched_actions,
+            unmatched_actions,
+            samples,
+        })
+    }
 }

@@ -4,16 +4,22 @@
 mod env;
 mod vec_env;
 
+use std::path::PathBuf;
+
 use numpy::{PyArray1, PyArray2, PyArray3, PyArrayMethods};
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 
 use crate::env::{
-    action_feature_width, action_kinds, plane_names, EnvConfig, LegalActionsData,
-    ObservationData, StepInfo, StepOutcome, CITY_FEATURE_DIM, ENTITY_TYPE_NAMES, UNIT_FEATURE_DIM,
+    action_feature_width, action_kinds, plane_names, EnvConfig, ExpertEpisode, ExpertSample,
+    LegalActionsData, ObservationData, StepInfo, StepOutcome, CITY_FEATURE_DIM, ENTITY_TYPE_NAMES,
+    GLOBAL_DIM, UNIT_FEATURE_DIM,
 };
-use crate::vec_env::{run_builtin_matches as run_builtin_matches_core, BuiltinMatchResult, CivvisVecEnvCore};
+use crate::vec_env::{
+    record_expert_episodes_parallel, run_builtin_matches as run_builtin_matches_core,
+    BuiltinMatchResult, CivvisVecEnvCore,
+};
 
 fn obs_to_pydict<'py>(py: Python<'py>, obs: ObservationData) -> PyResult<Bound<'py, PyDict>> {
     let d = PyDict::new(py);
@@ -46,6 +52,7 @@ fn obs_to_pydict<'py>(py: Python<'py>, obs: ObservationData) -> PyResult<Bound<'
     d.set_item("score", obs.score)?;
     d.set_item("alive", obs.alive)?;
     d.set_item("done", obs.done)?;
+    d.set_item("wraps_east_west", obs.wraps_east_west)?;
     Ok(d)
 }
 
@@ -137,6 +144,40 @@ fn match_to_pydict<'py>(py: Python<'py>, r: BuiltinMatchResult) -> PyResult<Boun
     Ok(d)
 }
 
+fn expert_sample_to_pydict<'py>(
+    py: Python<'py>,
+    s: ExpertSample,
+) -> PyResult<Bound<'py, PyDict>> {
+    let d = PyDict::new(py);
+    d.set_item("obs", obs_to_pydict(py, s.obs)?)?;
+    d.set_item("legal", legal_to_pydict(py, s.legal)?)?;
+    d.set_item("action_idx", s.action_idx)?;
+    d.set_item("turn", s.turn)?;
+    Ok(d)
+}
+
+fn expert_episode_to_pydict<'py>(
+    py: Python<'py>,
+    ep: ExpertEpisode,
+) -> PyResult<Bound<'py, PyDict>> {
+    let d = PyDict::new(py);
+    d.set_item("seed", ep.seed)?;
+    d.set_item("ai_spec", ep.ai_spec)?;
+    d.set_item("turns", ep.turns)?;
+    d.set_item("rl_won", ep.rl_won)?;
+    d.set_item("rl_score", ep.rl_score)?;
+    d.set_item("rival_score", ep.rival_score)?;
+    d.set_item("matched_actions", ep.matched_actions)?;
+    d.set_item("unmatched_actions", ep.unmatched_actions)?;
+    let samples = PyList::empty(py);
+    for s in ep.samples {
+        samples.append(expert_sample_to_pydict(py, s)?)?;
+    }
+    d.set_item("samples", samples)?;
+    Ok(d)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn parse_env_config(
     players: usize,
     width: Option<i32>,
@@ -155,6 +196,16 @@ fn parse_env_config(
     randomize_civs: bool,
     max_actions_per_turn: usize,
     include_action_features: bool,
+    start_era: usize,
+    tactics_cities: Option<u8>,
+    tactics_production: Option<u32>,
+    tactics_gold: Option<u32>,
+    tactics_turns_per_tech: Option<u32>,
+    tactics_fog: Option<bool>,
+    tactics_flag: Option<bool>,
+    tactics_heal: Option<bool>,
+    tactics_era: Option<String>,
+    tactics_unique_units: Option<bool>,
 ) -> EnvConfig {
     EnvConfig {
         players,
@@ -174,6 +225,16 @@ fn parse_env_config(
         randomize_civs,
         max_actions_per_turn,
         include_action_features,
+        start_era,
+        tactics_cities,
+        tactics_production,
+        tactics_gold,
+        tactics_turns_per_tech,
+        tactics_fog,
+        tactics_flag,
+        tactics_heal,
+        tactics_era,
+        tactics_unique_units,
     }
 }
 
@@ -219,6 +280,16 @@ impl PyCivvisEnv {
         randomize_civs=false,
         max_actions_per_turn=256,
         include_action_features=true,
+        start_era=0,
+        tactics_cities=None,
+        tactics_production=None,
+        tactics_gold=None,
+        tactics_turns_per_tech=None,
+        tactics_fog=None,
+        tactics_flag=None,
+        tactics_heal=None,
+        tactics_era=None,
+        tactics_unique_units=None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -241,6 +312,16 @@ impl PyCivvisEnv {
         randomize_civs: bool,
         max_actions_per_turn: usize,
         include_action_features: bool,
+        start_era: usize,
+        tactics_cities: Option<u8>,
+        tactics_production: Option<u32>,
+        tactics_gold: Option<u32>,
+        tactics_turns_per_tech: Option<u32>,
+        tactics_fog: Option<bool>,
+        tactics_flag: Option<bool>,
+        tactics_heal: Option<bool>,
+        tactics_era: Option<String>,
+        tactics_unique_units: Option<bool>,
     ) -> PyResult<Self> {
         let cfg = parse_env_config(
             players,
@@ -260,6 +341,16 @@ impl PyCivvisEnv {
             randomize_civs,
             max_actions_per_turn,
             include_action_features,
+            start_era,
+            tactics_cities,
+            tactics_production,
+            tactics_gold,
+            tactics_turns_per_tech,
+            tactics_fog,
+            tactics_flag,
+            tactics_heal,
+            tactics_era,
+            tactics_unique_units,
         );
         let cfg_clone = cfg.clone();
         let vec = py
@@ -387,6 +478,16 @@ impl PyCivvisVecEnv {
         randomize_civs=false,
         max_actions_per_turn=256,
         include_action_features=true,
+        start_era=0,
+        tactics_cities=None,
+        tactics_production=None,
+        tactics_gold=None,
+        tactics_turns_per_tech=None,
+        tactics_fog=None,
+        tactics_flag=None,
+        tactics_heal=None,
+        tactics_era=None,
+        tactics_unique_units=None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -410,6 +511,16 @@ impl PyCivvisVecEnv {
         randomize_civs: bool,
         max_actions_per_turn: usize,
         include_action_features: bool,
+        start_era: usize,
+        tactics_cities: Option<u8>,
+        tactics_production: Option<u32>,
+        tactics_gold: Option<u32>,
+        tactics_turns_per_tech: Option<u32>,
+        tactics_fog: Option<bool>,
+        tactics_flag: Option<bool>,
+        tactics_heal: Option<bool>,
+        tactics_era: Option<String>,
+        tactics_unique_units: Option<bool>,
     ) -> PyResult<Self> {
         let cfg = parse_env_config(
             players,
@@ -429,6 +540,16 @@ impl PyCivvisVecEnv {
             randomize_civs,
             max_actions_per_turn,
             include_action_features,
+            start_era,
+            tactics_cities,
+            tactics_production,
+            tactics_gold,
+            tactics_turns_per_tech,
+            tactics_fog,
+            tactics_flag,
+            tactics_heal,
+            tactics_era,
+            tactics_unique_units,
         );
         let init_seeds = match seeds {
             Some(s) => s,
@@ -549,6 +670,22 @@ impl PyCivvisVecEnv {
     }
 }
 
+/// Install one or more CIVVIS mod directories (e.g. `["../mods/bbg"]`) into
+/// the process-global active ruleset. Must be called once before creating any
+/// `CivvisEnv` or `CivvisVecEnv` instance.
+#[pyfunction]
+fn activate_mods(paths: Vec<String>) -> PyResult<Vec<String>> {
+    let pb: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+    let loaded = civvis::mods::activate(&pb).map_err(PyRuntimeError::new_err)?;
+    Ok(loaded.into_iter().map(|info| info.name).collect())
+}
+
+/// Return the names of mods currently installed in this process.
+#[pyfunction]
+fn active_mods() -> Vec<String> {
+    civvis::mods::active_names()
+}
+
 /// Run a batch of full games in pure Rust across `num_workers` threads (with
 /// the Python GIL released) using CIVVIS's built-in AIs on all seats.
 #[pyfunction]
@@ -571,6 +708,16 @@ impl PyCivvisVecEnv {
     max_turns=None,
     civs=None,
     randomize_civs=false,
+    start_era=0,
+    tactics_cities=None,
+    tactics_production=None,
+    tactics_gold=None,
+    tactics_turns_per_tech=None,
+    tactics_fog=None,
+    tactics_flag=None,
+    tactics_heal=None,
+    tactics_era=None,
+    tactics_unique_units=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 fn run_builtin_matches<'py>(
@@ -593,6 +740,16 @@ fn run_builtin_matches<'py>(
     max_turns: Option<u32>,
     civs: Option<Vec<String>>,
     randomize_civs: bool,
+    start_era: usize,
+    tactics_cities: Option<u8>,
+    tactics_production: Option<u32>,
+    tactics_gold: Option<u32>,
+    tactics_turns_per_tech: Option<u32>,
+    tactics_fog: Option<bool>,
+    tactics_flag: Option<bool>,
+    tactics_heal: Option<bool>,
+    tactics_era: Option<String>,
+    tactics_unique_units: Option<bool>,
 ) -> PyResult<Bound<'py, PyList>> {
     let cfg = parse_env_config(
         players,
@@ -612,6 +769,16 @@ fn run_builtin_matches<'py>(
         randomize_civs,
         256,
         false,
+        start_era,
+        tactics_cities,
+        tactics_production,
+        tactics_gold,
+        tactics_turns_per_tech,
+        tactics_fog,
+        tactics_flag,
+        tactics_heal,
+        tactics_era,
+        tactics_unique_units,
     );
     let results = py
         .allow_threads(move || run_builtin_matches_core(cfg, seeds, rl_seat_ai, num_workers))
@@ -623,12 +790,127 @@ fn run_builtin_matches<'py>(
     Ok(list)
 }
 
+/// Record Behavior Cloning expert episodes in parallel across `num_workers`
+/// threads (with the Python GIL released), decomposing `Action::MoveTo` into
+/// 1-hex `Action::Move` hops matching `legal_actions()`.
+#[pyfunction]
+#[pyo3(signature = (
+    seeds,
+    ai_spec="jack".to_string(),
+    opponent_ai="stock".to_string(),
+    num_workers=4,
+    max_samples_per_ep=4096,
+    players=2,
+    width=None,
+    height=None,
+    city_states=None,
+    barbarians=true,
+    map_script="pangaea".to_string(),
+    map_topology="flat".to_string(),
+    speed="online".to_string(),
+    turn_structure="simultaneous".to_string(),
+    difficulty="prince".to_string(),
+    rl_seat=0,
+    max_turns=Some(50),
+    civs=None,
+    randomize_civs=false,
+    max_actions_per_turn=256,
+    start_era=0,
+    tactics_cities=None,
+    tactics_production=None,
+    tactics_gold=None,
+    tactics_turns_per_tech=None,
+    tactics_fog=None,
+    tactics_flag=None,
+    tactics_heal=None,
+    tactics_era=None,
+    tactics_unique_units=None,
+))]
+#[allow(clippy::too_many_arguments)]
+fn record_expert_episodes<'py>(
+    py: Python<'py>,
+    seeds: Vec<u64>,
+    ai_spec: String,
+    opponent_ai: String,
+    num_workers: usize,
+    max_samples_per_ep: usize,
+    players: usize,
+    width: Option<i32>,
+    height: Option<i32>,
+    city_states: Option<usize>,
+    barbarians: bool,
+    map_script: String,
+    map_topology: String,
+    speed: String,
+    turn_structure: String,
+    difficulty: String,
+    rl_seat: usize,
+    max_turns: Option<u32>,
+    civs: Option<Vec<String>>,
+    randomize_civs: bool,
+    max_actions_per_turn: usize,
+    start_era: usize,
+    tactics_cities: Option<u8>,
+    tactics_production: Option<u32>,
+    tactics_gold: Option<u32>,
+    tactics_turns_per_tech: Option<u32>,
+    tactics_fog: Option<bool>,
+    tactics_flag: Option<bool>,
+    tactics_heal: Option<bool>,
+    tactics_era: Option<String>,
+    tactics_unique_units: Option<bool>,
+) -> PyResult<Bound<'py, PyList>> {
+    let cfg = parse_env_config(
+        players,
+        width,
+        height,
+        city_states,
+        barbarians,
+        map_script,
+        map_topology,
+        speed,
+        turn_structure,
+        difficulty,
+        opponent_ai,
+        rl_seat,
+        max_turns,
+        civs,
+        randomize_civs,
+        max_actions_per_turn,
+        true,
+        start_era,
+        tactics_cities,
+        tactics_production,
+        tactics_gold,
+        tactics_turns_per_tech,
+        tactics_fog,
+        tactics_flag,
+        tactics_heal,
+        tactics_era,
+        tactics_unique_units,
+    );
+    let episodes = py
+        .allow_threads(move || {
+            record_expert_episodes_parallel(cfg, ai_spec, seeds, num_workers, max_samples_per_ep)
+        })
+        .map_err(PyRuntimeError::new_err)?;
+    let list = PyList::empty(py);
+    for ep in episodes {
+        list.append(expert_episode_to_pydict(py, ep)?)?;
+    }
+    Ok(list)
+}
+
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyCivvisEnv>()?;
     m.add_class::<PyCivvisVecEnv>()?;
+    m.add_function(wrap_pyfunction!(activate_mods, m)?)?;
+    m.add_function(wrap_pyfunction!(active_mods, m)?)?;
     m.add_function(wrap_pyfunction!(run_builtin_matches, m)?)?;
+    m.add_function(wrap_pyfunction!(record_expert_episodes, m)?)?;
     m.add("PLANES", plane_names().to_vec())?;
+    m.add("GLOBAL_DIM", GLOBAL_DIM)?;
     m.add("ACTION_KINDS", action_kinds().to_vec())?;
     m.add("ACTION_FEATURE_WIDTH", action_feature_width())?;
     m.add("UNIT_FEATURE_DIM", UNIT_FEATURE_DIM)?;

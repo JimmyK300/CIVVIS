@@ -1,4 +1,9 @@
-"""Determinism, contract, and parallelism tests for `civvis_rl`."""
+"""Determinism, contract, fog-of-war, tactics arena, BC exporter, and mod tests for `civvis_rl`."""
+
+import json
+from pathlib import Path
+import subprocess
+import sys
 
 import numpy as np
 import pytest
@@ -8,27 +13,42 @@ from civvis_rl import (
     ACTION_KINDS,
     CITY_FEATURE_DIM,
     ENTITY_TYPES,
+    GLOBAL_DIM,
     PLANES,
+    PLANE_TO_INDEX,
     UNIT_FEATURE_DIM,
     CivvisEnv,
     CivvisVecEnv,
     EnvConfig,
+    record_expert_episodes,
     run_builtin_matches,
 )
 from civvis_rl.baselines import EndTurnOnlyPolicy, RandomLegalPolicy, SimplePriorityPolicy
 
 
 def test_metadata_constants():
-    assert len(PLANES) == 25
+    assert len(PLANES) == 33
+    assert GLOBAL_DIM == 52
     assert len(ACTION_KINDS) == 88
     assert ACTION_FEATURE_WIDTH == 136
-    assert UNIT_FEATURE_DIM == 10
-    assert CITY_FEATURE_DIM == 10
+    assert UNIT_FEATURE_DIM == 14
+    assert CITY_FEATURE_DIM == 15
     assert list(ENTITY_TYPES) == ["civilization", "city", "unit"]
+    for extra in (
+        "tile_food",
+        "tile_prod",
+        "tile_gold",
+        "tile_science",
+        "tile_culture",
+        "fresh_water",
+        "coastal",
+        "passable",
+    ):
+        assert extra in PLANE_TO_INDEX
 
 
 @pytest.mark.parametrize("turn_structure", ["sequential", "simultaneous"])
-def test_observe_and_legal_actions_shapes(turn_structure):
+def test_observe_and_legal_actions_shapes_and_fog_honesty(turn_structure):
     env = CivvisEnv(
         seed=42,
         players=2,
@@ -40,9 +60,9 @@ def test_observe_and_legal_actions_shapes(turn_structure):
     obs = env.observe()
     w, h = obs["width"], obs["height"]
     assert w == 44 and h == 26  # Duel preset for 2 players
-    assert obs["planes"].shape == (25, h, w)
+    assert obs["planes"].shape == (33, h, w)
     assert obs["planes"].dtype == np.float32
-    assert obs["global"].shape == (43,)
+    assert obs["global"].shape == (52,)
     assert obs["global"].dtype == np.float32
     assert obs["unit_features"].ndim == 2 and obs["unit_features"].shape[1] == UNIT_FEATURE_DIM
     assert obs["city_features"].ndim == 2 and obs["city_features"].shape[1] == CITY_FEATURE_DIM
@@ -51,10 +71,23 @@ def test_observe_and_legal_actions_shapes(turn_structure):
     assert obs["turn"] == 1
     assert obs["alive"] is True
     assert obs["done"] is False
+    assert isinstance(obs["wraps_east_west"], bool)
+    assert np.isfinite(obs["planes"]).all()
+    assert np.isfinite(obs["global"]).all()
 
-    # Fog-of-war sanity: on turn 1, most of the map must be unexplored.
-    explored_frac = float(obs["planes"][1].mean())
+    # Fog-of-war honesty: on turn 1, most tiles are unexplored, and EVERY extra plane
+    # (25..32) must be strictly 0.0 on unexplored tiles (no hidden-map leakage!).
+    explored = obs["planes"][PLANE_TO_INDEX["explored"]] > 0.5
+    explored_frac = float(explored.mean())
     assert 0.0 < explored_frac < 0.25
+    unexplored = ~explored
+    for p_idx in range(25, 33):
+        assert float(np.abs(obs["planes"][p_idx][unexplored]).max()) == 0.0, (
+            f"Fog leak detected in plane {PLANES[p_idx]}"
+        )
+    # Explored tiles must actually carry non-zero yield/passability signal.
+    assert float(obs["planes"][PLANE_TO_INDEX["passable"]][explored].max()) > 0.5
+    assert float(obs["planes"][PLANE_TO_INDEX["tile_food"]][explored].max()) > 0.0
 
     legal = env.legal_actions(include_features=True)
     n = legal["count"]
@@ -108,7 +141,6 @@ def test_strict_determinism_and_reset(turn_structure):
     t2 = rollout(e2, 99)
     assert t1 == t2
 
-    # Resetting e1 back to seed 777 reproduces the exact same rollout.
     e1.reset(seed=777)
     t3 = rollout(e1, 99)
     assert t3 == t1
@@ -152,7 +184,6 @@ def test_vec_env_matches_single_envs(turn_structure):
             e.step(a_s)
             actions_v.append(a_v)
 
-        # Only step vec if none are done yet (10-turn game won't finish in 20 steps with EndTurn prob 0.15)
         if all(not o["done"] for o in vec_obs):
             vec.step_all(actions_v)
             assert vec.fingerprints() == [e.state_fingerprint() for e in singles]
@@ -187,6 +218,85 @@ def test_rl_seat_1_and_episode_termination():
     assert last_info is not None
     assert last_info["turn"] <= 12
     assert last_info["sim_aborted"] is False
+
+
+def test_save_json_string_valid():
+    env = CivvisEnv(seed=9, players=2, city_states=1, max_turns=10)
+    raw = env.save_json_string()
+    parsed = json.loads(raw)
+    assert isinstance(parsed, dict)
+    assert parsed.get("format") == "civvis.save" or "game" in parsed
+
+
+def test_phase2_tactics_battlefield_arena():
+    cfg = EnvConfig.tactics_arena(
+        map_script="battlefield",
+        width=20,
+        height=20,
+        max_turns=15,
+        opponent_ai="wheels",
+        tactics_cities=0,
+        tactics_era="classical",
+    )
+    env = cfg.make_env(seed=321)
+    obs = env.observe()
+    assert obs["width"] == 20 and obs["height"] == 20
+    assert obs["planes"].shape == (33, 20, 20)
+    assert obs["wraps_east_west"] is False
+    # Tactical battlefield starts with an army of combat units
+    assert len(obs["unit_ids"]) >= 2
+
+    pol = RandomLegalPolicy(seed=3)
+    for _ in range(40):
+        if obs["done"]:
+            break
+        leg = env.legal_actions(include_features=True)
+        obs, _r, term, trunc, _info = env.step(pol.act(obs, leg))
+        if term or trunc:
+            break
+
+
+def test_record_expert_episodes_jack():
+    eps = record_expert_episodes(
+        seeds=[301, 302],
+        ai_spec="jack",
+        opponent_ai="wheels",
+        num_workers=2,
+        max_samples_per_ep=512,
+        players=2,
+        city_states=1,
+        turn_structure="simultaneous",
+        max_turns=10,
+    )
+    assert len(eps) == 2
+    for ep in eps:
+        assert ep["matched_actions"] > 0
+        total = ep["matched_actions"] + ep["unmatched_actions"]
+        assert ep["matched_actions"] / total >= 0.80
+        assert len(ep["samples"]) == ep["matched_actions"]
+        for s in ep["samples"][:10]:
+            assert 0 <= s["action_idx"] < s["legal"]["count"]
+            assert s["obs"]["planes"].shape[0] == 33
+            assert s["obs"]["global"].shape == (52,)
+
+
+def test_activate_mods_bbg_in_subprocess():
+    bbg_dir = Path(__file__).resolve().parents[2] / "mods" / "bbg"
+    assert bbg_dir.is_dir(), f"Missing BBG mod directory at {bbg_dir}"
+    code = (
+        "import civvis_rl; "
+        f"mods = civvis_rl.activate_mods([{str(bbg_dir)!r}]); "
+        "assert len(mods) == 1 and len(civvis_rl.active_mods()) == 1; "
+        "env = civvis_rl.CivvisEnv(seed=7, players=2, city_states=1, max_turns=5, opponent_ai='wheels'); "
+        "obs = env.observe(); "
+        "assert obs['planes'].shape[0] == 33; "
+        "leg = env.legal_actions(include_features=False); "
+        "obs, r, term, trunc, info = env.step(leg['end_turn_idx']); "
+        "print('OK', mods)"
+    )
+    res = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+    assert res.returncode == 0, f"Subprocess failed:\nSTDOUT: {res.stdout}\nSTDERR: {res.stderr}"
+    assert "OK" in res.stdout
 
 
 def test_run_builtin_matches_deterministic():

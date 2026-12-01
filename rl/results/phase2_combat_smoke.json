@@ -1,0 +1,424 @@
+{
+  "config": {
+    "map_script": "battlefield",
+    "width": 20,
+    "height": 20,
+    "horizon_turns": 25,
+    "tactics_cities": 0,
+    "tactics_era": "random",
+    "no_flag": false,
+    "no_fog": false,
+    "opponent": "stock",
+    "turn_structure": "simultaneous",
+    "num_envs": 12,
+    "rollout_steps": 64,
+    "updates": 15,
+    "lr": 0.0003,
+    "gamma": 0.99,
+    "ent_coef": 0.015,
+    "ent_coef_end": 0.003,
+    "bptt_seq_len": 16,
+    "minibatch_steps": 32,
+    "score_shaping": 0.0,
+    "map_channels": 96,
+    "num_loops": 7,
+    "no_amp": false,
+    "mods": null,
+    "resume": "checkpoints\\bc_warmstart.pt",
+    "eval_every": 15,
+    "seed": 101,
+    "device": "auto",
+    "checkpoint_dir": "checkpoints",
+    "checkpoint_prefix": "phase2_combat_smoke",
+    "output": "results\\phase2_combat_smoke.json"
+  },
+  "device": "AMD Radeon RX 6900 XT",
+  "param_count": 1334684,
+  "total_env_steps": 11507,
+  "total_wall_s": 82.49,
+  "history": [
+    {
+      "update": 1,
+      "env_steps": 768,
+      "roll_s": 0.99,
+      "upd_s": 3.69,
+      "steps_per_sec": 164.2,
+      "episodes_done": 0,
+      "train_win_rate": null,
+      "train_ep_return": null,
+      "pg_loss": -0.0211,
+      "vf_loss": 0.0509,
+      "entropy": 3.0369,
+      "approx_kl": 0.0112,
+      "clip_frac": 0.1602,
+      "mean_return": 0.5035,
+      "early_stop": 0.0
+    },
+    {
+      "update": 2,
+      "env_steps": 1536,
+      "roll_s": 0.86,
+      "upd_s": 2.08,
+      "steps_per_sec": 260.7,
+      "episodes_done": 0,
+      "train_win_rate": null,
+      "train_ep_return": null,
+      "pg_loss": -0.0113,
+      "vf_loss": 0.0093,
+      "entropy": 3.1722,
+      "approx_kl": 0.0124,
+      "clip_frac": 0.184,
+      "mean_return": 0.4768,
+      "early_stop": 0.0
+    },
+    {
+      "update": 3,
+      "env_steps": 2304,
+      "roll_s": 0.86,
+      "upd_s": 2.08,
+      "steps_per_sec": 261.2,
+      "episodes_done": 0,
+      "train_win_rate": null,
+      "train_ep_return": null,
+      "pg_loss": -0.014,
+      "vf_loss": 0.0026,
+      "entropy": 3.0196,
+      "approx_kl": 0.0067,
+      "clip_frac": 0.0929,
+      "mean_return": 0.3692,
+      "early_stop": 0.0
+    },
+    {
+      "update": 4,
+      "env_steps": 3072,
+      "roll_s": 0.88,
+      "upd_s": 2.09,
+      "steps_per_sec": 259.1,
+      "episodes_done": 0,
+      "train_win_rate": null,
+      "train_ep_return": null,
+      "pg_loss": -0.0092,
+      "vf_loss": 0.0022,
+      "entropy": 2.9541,
+      "approx_kl": 0.0034,
+      "clip_frac": 0.0356,
+      "mean_return": 0.333,
+      "early_stop": 0.0
+    },
+    {
+      "update": 5,
+      "env_steps": 3839,
+      "roll_s": 0.89,
+      "upd_s": 2.13,
+      "steps_per_sec": 254.9,
+      "episodes_done": 1,
+      "train_win_rate": 0.0,
+      "train_ep_return": -1.146,
+      "pg_loss": -0.0051,
+      "vf_loss": 0.0102,
+      "entropy": 2.9089,
+      "approx_kl": 0.0035,
+      "clip_frac": 0.0461,
+      "mean_return": 0.2369,
+      "early_stop": 0.0
+    },
+    {
+      "update": 6,
+      "env_steps": 4607,
+      "roll_s": 0.89,
+      "upd_s": 2.06,
+      "steps_per_sec": 259.7,
+      "episodes_done": 0,
+      "train_win_rate": null,
+      "train_ep_return": null,
+      "pg_loss": -0.0102,
+      "vf_loss": 0.0017,
+      "entropy": 2.8178,
+      "approx_kl": 0.0063,
+      "clip_frac": 0.0855,
+      "mean_return": 0.2125,
+      "early_stop": 0.0
+    },
+    {
+      "update": 7,
+      "env_steps": 5374,
+      "roll_s": 0.93,
+      "upd_s": 2.06,
+      "steps_per_sec": 257.0,
+      "episodes_done": 1,
+      "train_win_rate": 0.0,
+      "train_ep_return": -1.193,
+      "pg_loss": -0.0051,
+      "vf_loss": 0.007,
+      "entropy": 2.9012,
+      "approx_kl": 0.0022,
+      "clip_frac": 0.0226,
+      "mean_return": 0.1186,
+      "early_stop": 0.0
+    },
+    {
+      "update": 8,
+      "env_steps": 6142,
+      "roll_s": 0.89,
+      "upd_s": 2.06,
+      "steps_per_sec": 260.7,
+      "episodes_done": 0,
+      "train_win_rate": null,
+      "train_ep_return": null,
+      "pg_loss": -0.0046,
+      "vf_loss": 0.0007,
+      "entropy": 2.8881,
+      "approx_kl": 0.0021,
+      "clip_frac": 0.0161,
+      "mean_return": 0.0989,
+      "early_stop": 0.0
+    },
+    {
+      "update": 9,
+      "env_steps": 6908,
+      "roll_s": 0.93,
+      "upd_s": 2.08,
+      "steps_per_sec": 254.5,
+      "episodes_done": 2,
+      "train_win_rate": 0.0,
+      "train_ep_return": -1.273,
+      "pg_loss": -0.006,
+      "vf_loss": 0.0126,
+      "entropy": 2.8333,
+      "approx_kl": 0.0014,
+      "clip_frac": 0.0118,
+      "mean_return": 0.0152,
+      "early_stop": 0.0
+    },
+    {
+      "update": 10,
+      "env_steps": 7674,
+      "roll_s": 0.91,
+      "upd_s": 2.05,
+      "steps_per_sec": 259.5,
+      "episodes_done": 2,
+      "train_win_rate": 0.0,
+      "train_ep_return": -0.792,
+      "pg_loss": -0.0042,
+      "vf_loss": 0.0038,
+      "entropy": 2.8759,
+      "approx_kl": 0.0009,
+      "clip_frac": 0.0065,
+      "mean_return": -0.0,
+      "early_stop": 0.0
+    },
+    {
+      "update": 11,
+      "env_steps": 8441,
+      "roll_s": 0.91,
+      "upd_s": 2.08,
+      "steps_per_sec": 257.2,
+      "episodes_done": 1,
+      "train_win_rate": 0.0,
+      "train_ep_return": -0.334,
+      "pg_loss": -0.008,
+      "vf_loss": 0.0003,
+      "entropy": 2.9148,
+      "approx_kl": 0.0038,
+      "clip_frac": 0.0461,
+      "mean_return": -0.0618,
+      "early_stop": 0.0
+    },
+    {
+      "update": 12,
+      "env_steps": 9206,
+      "roll_s": 0.88,
+      "upd_s": 2.08,
+      "steps_per_sec": 259.3,
+      "episodes_done": 3,
+      "train_win_rate": 0.0,
+      "train_ep_return": -1.012,
+      "pg_loss": -0.0009,
+      "vf_loss": 0.0058,
+      "entropy": 2.9948,
+      "approx_kl": 0.001,
+      "clip_frac": 0.0035,
+      "mean_return": -0.0824,
+      "early_stop": 0.0
+    },
+    {
+      "update": 13,
+      "env_steps": 9971,
+      "roll_s": 0.9,
+      "upd_s": 2.04,
+      "steps_per_sec": 261.2,
+      "episodes_done": 3,
+      "train_win_rate": 0.0,
+      "train_ep_return": -0.655,
+      "pg_loss": -0.003,
+      "vf_loss": 0.0043,
+      "entropy": 2.9779,
+      "approx_kl": 0.0001,
+      "clip_frac": 0.0,
+      "mean_return": -0.127,
+      "early_stop": 0.0
+    },
+    {
+      "update": 14,
+      "env_steps": 10739,
+      "roll_s": 0.9,
+      "upd_s": 2.03,
+      "steps_per_sec": 262.0,
+      "episodes_done": 0,
+      "train_win_rate": null,
+      "train_ep_return": null,
+      "pg_loss": -0.0041,
+      "vf_loss": 0.0003,
+      "entropy": 2.9271,
+      "approx_kl": 0.0006,
+      "clip_frac": 0.0009,
+      "mean_return": -0.1491,
+      "early_stop": 0.0
+    },
+    {
+      "update": 15,
+      "env_steps": 11507,
+      "roll_s": 0.87,
+      "upd_s": 2.02,
+      "steps_per_sec": 265.8,
+      "episodes_done": 0,
+      "train_win_rate": null,
+      "train_ep_return": null,
+      "pg_loss": -0.0024,
+      "vf_loss": 0.0003,
+      "entropy": 2.9904,
+      "approx_kl": 0.0005,
+      "clip_frac": 0.0004,
+      "mean_return": -0.1436,
+      "early_stop": 0.0
+    }
+  ],
+  "eval_history": [
+    {
+      "update": 0,
+      "env_steps": 0,
+      "games": 16,
+      "wins": 0,
+      "win_rate": 0.0,
+      "mean_turns": 21.1,
+      "mean_rl_score": 404.2,
+      "mean_rival_score": 485.6,
+      "mean_total_actions": 570.2,
+      "top_actions": [
+        [
+          "move",
+          7710
+        ],
+        [
+          "fortify",
+          737
+        ],
+        [
+          "end_turn",
+          337
+        ],
+        [
+          "ranged",
+          174
+        ],
+        [
+          "attack",
+          122
+        ],
+        [
+          "combine_units",
+          31
+        ],
+        [
+          "promote",
+          12
+        ]
+      ],
+      "elapsed_s": 18.35
+    },
+    {
+      "update": 15,
+      "env_steps": 11507,
+      "deterministic": {
+        "games": 16,
+        "wins": 0,
+        "win_rate": 0.0,
+        "mean_turns": 23.1,
+        "mean_rl_score": 506.7,
+        "mean_rival_score": 535.6,
+        "mean_total_actions": 683.0,
+        "top_actions": [
+          [
+            "move",
+            8922
+          ],
+          [
+            "fortify",
+            1323
+          ],
+          [
+            "end_turn",
+            369
+          ],
+          [
+            "ranged",
+            239
+          ],
+          [
+            "combine_units",
+            40
+          ],
+          [
+            "promote",
+            22
+          ],
+          [
+            "attack",
+            13
+          ]
+        ],
+        "elapsed_s": 19.03
+      },
+      "stochastic": {
+        "games": 16,
+        "wins": 0,
+        "win_rate": 0.0,
+        "mean_turns": 17.3,
+        "mean_rl_score": 584.4,
+        "mean_rival_score": 560.4,
+        "mean_total_actions": 498.8,
+        "top_actions": [
+          [
+            "move",
+            6381
+          ],
+          [
+            "fortify",
+            1163
+          ],
+          [
+            "end_turn",
+            277
+          ],
+          [
+            "ranged",
+            90
+          ],
+          [
+            "attack",
+            34
+          ],
+          [
+            "combine_units",
+            30
+          ],
+          [
+            "promote",
+            6
+          ]
+        ],
+        "elapsed_s": 17.27
+      }
+    }
+  ]
+}

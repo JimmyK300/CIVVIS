@@ -376,15 +376,11 @@ def main():
 
     ckpt_path = Path(args.checkpoint)
     if not ckpt_path.exists():
-        ckpt_path = Path("checkpoints/phase1_last.pt")
+        ckpt_path = Path("checkpoints/bc_warmstart.pt")
 
-    ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
-    mcfg = ckpt.get("model_config", {})
-    model = CivvisPolicyNet(
-        map_channels=int(mcfg.get("map_channels", 64)),
-        d_model=int(mcfg.get("d_model", 128)),
-    ).eval()
-    model.load_state_dict(ckpt["model_state"])
+    from civvis_rl.ppo import load_policy_checkpoint
+    model, _ckpt = load_policy_checkpoint(ckpt_path, device=torch.device("cpu"))
+    model.eval()
 
     best_game = None
     for idx, s in enumerate(args.seeds):

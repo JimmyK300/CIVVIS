@@ -12,33 +12,33 @@ import torch
 # Ensure sibling `train_phase1` helper is importable when invoked as a script.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from train_phase1 import CANONICAL_EVAL_SEEDS, evaluate_on_canonical_suite  # noqa: E402
-from civvis_rl.model import CivvisPolicyNet  # noqa: E402
+from civvis_rl import activate_mods  # noqa: E402
+from civvis_rl.ppo import load_policy_checkpoint  # noqa: E402
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Evaluate a Phase 1 checkpoint on canonical Suite A")
+    parser = argparse.ArgumentParser(description="Evaluate a checkpoint on canonical Suite A")
     parser.add_argument("checkpoints", nargs="+", help="Path(s) to .pt checkpoint files")
     parser.add_argument("--opponent", type=str, default="stock")
     parser.add_argument("--horizon-turns", type=int, default=50)
     parser.add_argument("--turn-structure", type=str, default="simultaneous")
     parser.add_argument("--city-states", type=int, default=2)
     parser.add_argument("--max-actions-per-turn", type=int, default=48)
+    parser.add_argument("--mods", type=str, default=None, help="Comma-separated CIVVIS mod dirs")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--output", type=str, default=None)
     args = parser.parse_args()
+
+    if args.mods:
+        loaded = activate_mods([m.strip() for m in args.mods.split(",") if m.strip()])
+        print(f"Activated mods: {loaded}")
 
     torch.manual_seed(args.seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     results = []
 
     for ckpt_path in args.checkpoints:
-        ckpt = torch.load(ckpt_path, map_location=device, weights_only=False)
-        mcfg = ckpt.get("model_config", {})
-        model = CivvisPolicyNet(
-            map_channels=int(mcfg.get("map_channels", 64)),
-            d_model=int(mcfg.get("d_model", 128)),
-        ).to(device)
-        model.load_state_dict(ckpt["model_state"])
+        model, ckpt = load_policy_checkpoint(ckpt_path, device=device)
 
         ev_det = evaluate_on_canonical_suite(
             model,

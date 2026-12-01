@@ -23,7 +23,7 @@ from typing import Any, Dict, List
 import numpy as np
 import torch
 
-from civvis_rl import ACTION_KINDS, EnvConfig
+from civvis_rl import ACTION_KINDS, EnvConfig, activate_mods
 from civvis_rl.model import (
     CivvisPolicyNet,
     TurnCycleGuard,
@@ -195,15 +195,26 @@ def main():
     parser.add_argument("--ent-coef-end", type=float, default=0.002)
     parser.add_argument("--ppo-epochs", type=int, default=3)
     parser.add_argument("--minibatch-steps", type=int, default=32)
+    parser.add_argument("--bptt-seq-len", type=int, default=16)
+    parser.add_argument("--map-channels", type=int, default=96)
+    parser.add_argument("--num-loops", type=int, default=7)
+    parser.add_argument("--no-amp", action="store_true", help="Disable FP16 AMP on GPU")
+    parser.add_argument("--mods", type=str, default=None, help="Comma-separated CIVVIS mod dirs (e.g. ../mods/bbg)")
     parser.add_argument("--eval-every", type=int, default=15)
     parser.add_argument("--max-wall-minutes", type=float, default=None, help="Optional wall-clock budget in minutes (stops gracefully)")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--device", type=str, default="auto")
     parser.add_argument("--resume", type=str, default=None, help="Path to checkpoint .pt to resume from")
+    parser.add_argument("--resume-weights-only", action="store_true", help="Load only model weights (e.g. from BC warm-start)")
     parser.add_argument("--checkpoint-dir", type=str, default="checkpoints")
     parser.add_argument("--checkpoint-prefix", type=str, default="phase1")
     parser.add_argument("--output", type=str, default="results/phase1_run.json")
     args = parser.parse_args()
+
+    if args.mods:
+        mod_paths = [m.strip() for m in args.mods.split(",") if m.strip()]
+        loaded_mods = activate_mods(mod_paths)
+        print(f"Activated mods: {loaded_mods}")
 
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
@@ -213,11 +224,13 @@ def main():
     else:
         device = torch.device(args.device)
 
+    use_amp = (not args.no_amp) and (device.type == "cuda")
     dev_name = torch.cuda.get_device_name(0) if device.type == "cuda" else "CPU"
-    model = CivvisPolicyNet()
+    model = CivvisPolicyNet(map_channels=args.map_channels, num_loops=args.num_loops)
     n_params = model.count_parameters()
     print(
-        f"Phase 1 PPO | device={device} ({dev_name}) | params={n_params:,} | "
+        f"Phase 1 PPO | device={device} ({dev_name}) | amp={'fp16' if use_amp else 'fp32'} | "
+        f"params={n_params:,} (C={args.map_channels}, K={args.num_loops}, bptt={args.bptt_seq_len}) | "
         f"envs={args.num_envs} | rollout={args.rollout_steps}x{args.num_envs}={args.rollout_steps*args.num_envs} | "
         f"updates={args.updates} | opponent={args.opponent} | mode={args.turn_structure}"
     )
@@ -229,6 +242,8 @@ def main():
         ent_coef=args.ent_coef,
         ppo_epochs=args.ppo_epochs,
         minibatch_steps=args.minibatch_steps,
+        bptt_seq_len=args.bptt_seq_len,
+        use_amp=use_amp,
     )
     reward_cfg = RewardConfig()
     trainer = PPOTrainer(model, device=device, ppo_cfg=ppo_cfg, reward_cfg=reward_cfg)
@@ -237,14 +252,14 @@ def main():
     if args.resume:
         ckpt = torch.load(args.resume, map_location=device, weights_only=False)
         model.load_state_dict(ckpt["model_state"])
-        if "optimizer_state" in ckpt:
+        if not args.resume_weights_only and "optimizer_state" in ckpt:
             trainer.optimizer.load_state_dict(ckpt["optimizer_state"])
-        trainer.total_env_steps = int(ckpt.get("total_env_steps", 0))
-        trainer.total_updates = int(ckpt.get("total_updates", 0))
-        start_update = trainer.total_updates
+            trainer.total_env_steps = int(ckpt.get("total_env_steps", 0))
+            trainer.total_updates = int(ckpt.get("total_updates", 0))
+            start_update = trainer.total_updates
         print(
-            f"Resumed from {args.resume} (start_update={start_update}, "
-            f"total_env_steps={trainer.total_env_steps:,})"
+            f"Resumed from {args.resume} (weights_only={args.resume_weights_only}, "
+            f"start_update={start_update}, total_env_steps={trainer.total_env_steps:,})"
         )
 
     # Disjoint training seeds starting at 100_000 (canonical eval is 1001..1008).
@@ -300,6 +315,7 @@ def main():
 
     obs = vec.observe_all()
     hidden = model.init_hidden(args.num_envs, device)
+    last_turns = [-1] * args.num_envs
     guard = TurnCycleGuard(args.num_envs)
     ep_scores_rl: List[float] = []
     ep_scores_rival: List[float] = []
@@ -331,6 +347,14 @@ def main():
         completed_ep_returns.clear()
 
         for _step in range(args.rollout_steps):
+            ticks_bool = []
+            for i in range(args.num_envs):
+                t_cur = int(obs[i]["turn"])
+                ticks_bool.append(t_cur != last_turns[i])
+                last_turns[i] = t_cur
+            ticks_cpu = torch.tensor(ticks_bool, dtype=torch.bool)
+            ticks_gpu = ticks_cpu.to(device)
+
             raw_legals = vec.legal_actions_all(include_features=True)
             legals = [
                 guard.filter_legal(i, int(obs[i]["turn"]), raw_legals[i], obs[i])
@@ -339,7 +363,8 @@ def main():
             batch_cpu = collate_decisions(obs, legals)
             with torch.no_grad():
                 batch_gpu = batch_cpu.to(device)
-                logits, vals, next_hidden = model(batch_gpu, hidden)
+                with torch.amp.autocast("cuda", dtype=torch.float16, enabled=use_amp):
+                    logits, vals, next_hidden = model(batch_gpu, hidden, turn_tick=ticks_gpu)
                 acts, lp, _ent = segmented_sample_and_logprob(
                     logits, batch_gpu.cand_env_idx, batch_gpu.cand_counts, deterministic=False
                 )
@@ -382,6 +407,7 @@ def main():
                 RolloutStep(
                     batch_cpu=batch_cpu,
                     hidden_in=hidden.detach().cpu(),
+                    turn_ticks=ticks_cpu,
                     actions=acts.detach().cpu(),
                     log_probs=lp.detach().cpu(),
                     values=vals.detach().cpu(),
@@ -395,12 +421,21 @@ def main():
             for i in range(args.num_envs):
                 if dones[i] > 0.5:
                     hidden[i].zero_()
+                    last_turns[i] = -1
                     guard.reset_env(i)
             obs = new_obs
 
         with torch.no_grad():
+            last_ticks = torch.tensor(
+                [int(obs[i]["turn"]) != last_turns[i] for i in range(args.num_envs)],
+                dtype=torch.bool,
+                device=device,
+            )
             last_legals = vec.legal_actions_all(include_features=True)
-            _, last_vals, _ = model(collate_decisions(obs, last_legals, device=device), hidden)
+            with torch.amp.autocast("cuda", dtype=torch.float16, enabled=use_amp):
+                _, last_vals, _ = model(
+                    collate_decisions(obs, last_legals, device=device), hidden, turn_tick=last_ticks
+                )
         roll_s = time.perf_counter() - t_roll0
 
         t_upd0 = time.perf_counter()

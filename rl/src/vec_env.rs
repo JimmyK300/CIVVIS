@@ -14,7 +14,7 @@ use civvis::game::Game;
 use civvis::simultaneous::{run_structured, SimultaneousCensus};
 
 use crate::env::{
-    build_game_options, build_seat_ais, CivvisEnvCore, EnvConfig, LegalActionsData,
+    build_game_options, build_seat_ais, CivvisEnvCore, EnvConfig, ExpertEpisode, LegalActionsData,
     ObservationData, StepOutcome,
 };
 
@@ -534,4 +534,67 @@ pub fn run_builtin_matches(
     }
     indexed.sort_by_key(|(i, _)| *i);
     Ok(indexed.into_iter().map(|(_, r)| r).collect())
+}
+
+/// Record a batch of Behavior Cloning expert episodes in parallel across
+/// `num_workers` 32 MiB-stack threads. Preserves input seed order.
+pub fn record_expert_episodes_parallel(
+    cfg: EnvConfig,
+    ai_spec: String,
+    seeds: Vec<u64>,
+    num_workers: usize,
+    max_samples_per_ep: usize,
+) -> Result<Vec<ExpertEpisode>, String> {
+    if seeds.is_empty() {
+        return Ok(Vec::new());
+    }
+    let workers = num_workers.max(1).min(seeds.len());
+    let next_idx = Arc::new(AtomicUsize::new(0));
+    let seeds = Arc::new(seeds);
+    let cfg = Arc::new(cfg);
+    let ai_spec = Arc::new(ai_spec);
+
+    let mut handles = Vec::with_capacity(workers);
+    for worker_id in 0..workers {
+        let next_idx = Arc::clone(&next_idx);
+        let seeds = Arc::clone(&seeds);
+        let cfg = Arc::clone(&cfg);
+        let ai_spec = Arc::clone(&ai_spec);
+        let handle = thread::Builder::new()
+            .name(format!("civvis-bc-{worker_id}"))
+            .stack_size(WORKER_STACK_BYTES)
+            .spawn(move || -> Result<Vec<(usize, ExpertEpisode)>, String> {
+                let mut local = Vec::new();
+                let mut env_opt: Option<CivvisEnvCore> = None;
+                loop {
+                    let i = next_idx.fetch_add(1, Ordering::Relaxed);
+                    if i >= seeds.len() {
+                        break;
+                    }
+                    let seed = seeds[i];
+                    let env = match env_opt.as_mut() {
+                        Some(e) => e,
+                        None => {
+                            let created = CivvisEnvCore::new((*cfg).clone(), seed)?;
+                            env_opt.insert(created)
+                        }
+                    };
+                    let ep = env.record_expert_episode(&ai_spec, seed, max_samples_per_ep)?;
+                    local.push((i, ep));
+                }
+                Ok(local)
+            })
+            .map_err(|e| format!("failed to spawn bc worker {worker_id}: {e}"))?;
+        handles.push(handle);
+    }
+
+    let mut indexed: Vec<(usize, ExpertEpisode)> = Vec::with_capacity(seeds.len());
+    for h in handles {
+        let chunk = h
+            .join()
+            .map_err(|_| "bc worker panicked".to_string())??;
+        indexed.extend(chunk);
+    }
+    indexed.sort_by_key(|(i, _)| *i);
+    Ok(indexed.into_iter().map(|(_, ep)| ep).collect())
 }
