@@ -13,8 +13,8 @@ use pyo3::types::{PyDict, PyList};
 
 use crate::env::{
     action_feature_width, action_kinds, plane_names, EnvConfig, ExpertEpisode, ExpertSample,
-    LegalActionsData, ObservationData, StepInfo, StepOutcome, CITY_FEATURE_DIM, ENTITY_TYPE_NAMES,
-    GLOBAL_DIM, UNIT_FEATURE_DIM,
+    LegalActionsData, ObservationData, StepInfo, StepOutcome, CHOICE_BUCKETS, CHOICE_EXTRA_DIM,
+    CITY_FEATURE_DIM, ENTITY_TYPE_NAMES, GLOBAL_DIM, UNIT_FEATURE_DIM,
 };
 use crate::vec_env::{
     record_expert_episodes_parallel, run_builtin_matches as run_builtin_matches_core,
@@ -66,6 +66,12 @@ fn legal_to_pydict<'py>(py: Python<'py>, legal: LegalActionsData) -> PyResult<Bo
     let targets = PyArray1::from_vec(py, legal.targets)
         .reshape([n, 2])
         .map_err(|e| PyRuntimeError::new_err(format!("targets reshape failed: {e}")))?;
+    let choice_ids = PyArray1::from_vec(py, legal.choice_ids)
+        .reshape([n, 2])
+        .map_err(|e| PyRuntimeError::new_err(format!("choice_ids reshape failed: {e}")))?;
+    let choice_extras = PyArray1::from_vec(py, legal.choice_extras)
+        .reshape([n, CHOICE_EXTRA_DIM])
+        .map_err(|e| PyRuntimeError::new_err(format!("choice_extras reshape failed: {e}")))?;
 
     d.set_item("count", n)?;
     d.set_item("kinds", kinds)?;
@@ -73,6 +79,13 @@ fn legal_to_pydict<'py>(py: Python<'py>, legal: LegalActionsData) -> PyResult<Bo
     d.set_item("entity_types", entity_types)?;
     d.set_item("entity_ids", entity_ids)?;
     d.set_item("targets", targets)?;
+    d.set_item("choice_ids", choice_ids)?;
+    d.set_item("choice_extras", choice_extras)?;
+    if let Some(toks) = legal.choice_tokens {
+        d.set_item("choice_tokens", toks)?;
+    } else {
+        d.set_item("choice_tokens", py.None())?;
+    }
     d.set_item("end_turn_idx", legal.end_turn_idx)?;
 
     if legal.has_features {
@@ -402,14 +415,15 @@ impl PyCivvisEnv {
         obs_to_pydict(py, out.pop().unwrap())
     }
 
-    #[pyo3(signature = (include_features=None))]
+    #[pyo3(signature = (include_features=None, include_tokens=true))]
     fn legal_actions<'py>(
         &self,
         py: Python<'py>,
         include_features: Option<bool>,
+        include_tokens: bool,
     ) -> PyResult<Bound<'py, PyDict>> {
         let mut out = py
-            .allow_threads(|| self.vec.legal_actions_all(include_features))
+            .allow_threads(|| self.vec.legal_actions_all(include_features, include_tokens))
             .map_err(PyRuntimeError::new_err)?;
         legal_to_pydict(py, out.pop().unwrap())
     }
@@ -619,14 +633,15 @@ impl PyCivvisVecEnv {
         Ok(list)
     }
 
-    #[pyo3(signature = (include_features=None))]
+    #[pyo3(signature = (include_features=None, include_tokens=false))]
     fn legal_actions_all<'py>(
         &self,
         py: Python<'py>,
         include_features: Option<bool>,
+        include_tokens: bool,
     ) -> PyResult<Bound<'py, PyList>> {
         let outs = py
-            .allow_threads(|| self.vec.legal_actions_all(include_features))
+            .allow_threads(|| self.vec.legal_actions_all(include_features, include_tokens))
             .map_err(PyRuntimeError::new_err)?;
         let list = PyList::empty(py);
         for legal in outs {
@@ -1034,16 +1049,20 @@ impl PyExpertRecorderPool {
         self.pool.num_workers()
     }
 
-    #[pyo3(signature = (seeds, ai_spec="moonshot".to_string(), max_samples_per_ep=4096))]
+    #[pyo3(signature = (seeds, ai_spec="moonshot".to_string(), max_samples_per_ep=4096, include_tokens=false))]
     fn record_wave<'py>(
         &self,
         py: Python<'py>,
         seeds: Vec<u64>,
         ai_spec: String,
         max_samples_per_ep: usize,
+        include_tokens: bool,
     ) -> PyResult<Bound<'py, PyList>> {
         let episodes = py
-            .allow_threads(move || self.pool.record_wave(seeds, ai_spec, max_samples_per_ep))
+            .allow_threads(move || {
+                self.pool
+                    .record_wave(seeds, ai_spec, max_samples_per_ep, include_tokens)
+            })
             .map_err(PyRuntimeError::new_err)?;
         let list = PyList::empty(py);
         for ep in episodes {
@@ -1068,6 +1087,8 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("ACTION_FEATURE_WIDTH", action_feature_width())?;
     m.add("UNIT_FEATURE_DIM", UNIT_FEATURE_DIM)?;
     m.add("CITY_FEATURE_DIM", CITY_FEATURE_DIM)?;
+    m.add("CHOICE_BUCKETS", CHOICE_BUCKETS)?;
+    m.add("CHOICE_EXTRA_DIM", CHOICE_EXTRA_DIM)?;
     m.add("ENTITY_TYPES", ENTITY_TYPE_NAMES.to_vec())?;
     Ok(())
 }

@@ -27,6 +27,8 @@ import torch.nn.functional as F
 from civvis_rl import (
     ACTION_FEATURE_WIDTH,
     ACTION_KINDS,
+    CHOICE_BUCKETS,
+    CHOICE_EXTRA_DIM,
     CITY_FEATURE_DIM,
     GLOBAL_DIM,
     KIND_TO_INDEX,
@@ -141,6 +143,9 @@ class TurnCycleGuard:
             return legal
         idx = np.flatnonzero(keep)
         feats = legal["features"]
+        c_ids = legal.get("choice_ids")
+        c_ext = legal.get("choice_extras")
+        c_toks = legal.get("choice_tokens")
         # Store original local indices so env.step(orig_idx) receives the exact Rust index.
         return {
             "count": int(len(idx)),
@@ -150,6 +155,9 @@ class TurnCycleGuard:
             "entity_types": legal["entity_types"][idx],
             "entity_ids": eids[idx],
             "targets": legal["targets"][idx],
+            "choice_ids": c_ids[idx] if c_ids is not None else None,
+            "choice_extras": c_ext[idx] if c_ext is not None else None,
+            "choice_tokens": [c_toks[int(i)] for i in idx] if c_toks is not None else None,
             "end_turn_idx": int(np.flatnonzero(kinds[idx] == END_TURN_KIND_IDX)[0])
             if np.any(kinds[idx] == END_TURN_KIND_IDX)
             else -1,
@@ -226,6 +234,8 @@ def merge_batched_decisions(batches: List["BatchedDecision"]) -> "BatchedDecisio
         cand_target_col=torch.cat([b.cand_target_col for b in batches], dim=0),
         cand_target_row=torch.cat([b.cand_target_row for b in batches], dim=0),
         cand_has_target=torch.cat([b.cand_has_target for b in batches], dim=0),
+        cand_choice_ids=torch.cat([b.cand_choice_ids for b in batches], dim=0),
+        cand_choice_extras=torch.cat([b.cand_choice_extras for b in batches], dim=0),
         cand_counts=cand_counts,
         batch_size=offset,
         height=h,
@@ -383,6 +393,8 @@ class BatchedDecision:
     cand_target_col: torch.Tensor # [M] long
     cand_target_row: torch.Tensor # [M] long
     cand_has_target: torch.Tensor # [M] float32 (0.0 or 1.0)
+    cand_choice_ids: torch.Tensor # [M, 2] long (independent deterministic FNV-1a hash buckets)
+    cand_choice_extras: torch.Tensor # [M, CHOICE_EXTRA_DIM] float32
     cand_counts: List[int]        # length B
     batch_size: int
     height: int
@@ -405,6 +417,8 @@ class BatchedDecision:
             cand_target_col=self.cand_target_col.to(device, non_blocking=True),
             cand_target_row=self.cand_target_row.to(device, non_blocking=True),
             cand_has_target=self.cand_has_target.to(device, non_blocking=True),
+            cand_choice_ids=self.cand_choice_ids.to(device, non_blocking=True),
+            cand_choice_extras=self.cand_choice_extras.to(device, non_blocking=True),
             cand_counts=self.cand_counts,
             batch_size=self.batch_size,
             height=self.height,
@@ -445,6 +459,8 @@ def collate_decisions(
     cand_tcol_chunks: List[np.ndarray] = []
     cand_trow_chunks: List[np.ndarray] = []
     cand_thas_chunks: List[np.ndarray] = []
+    cand_cid_chunks: List[np.ndarray] = []
+    cand_cext_chunks: List[np.ndarray] = []
     cand_counts: List[int] = []
 
     for b in range(B):
@@ -499,6 +515,8 @@ def collate_decisions(
             cand_tcol_chunks.append(np.array([0], dtype=np.int64))
             cand_trow_chunks.append(np.array([0], dtype=np.int64))
             cand_thas_chunks.append(np.array([0.0], dtype=np.float32))
+            cand_cid_chunks.append(np.zeros((1, 2), dtype=np.int64))
+            cand_cext_chunks.append(np.zeros((1, CHOICE_EXTRA_DIM), dtype=np.float32))
             continue
 
         cand_counts.append(n_act)
@@ -533,6 +551,17 @@ def collate_decisions(
         cand_trow_chunks.append(trow)
         cand_thas_chunks.append(has_t.astype(np.float32))
 
+        c_ids = leg.get("choice_ids")
+        if c_ids is None:
+            cand_cid_chunks.append(np.zeros((n_act, 2), dtype=np.int64))
+        else:
+            cand_cid_chunks.append(c_ids.astype(np.int64, copy=False))
+        c_ext = leg.get("choice_extras")
+        if c_ext is None:
+            cand_cext_chunks.append(np.zeros((n_act, CHOICE_EXTRA_DIM), dtype=np.float32))
+        else:
+            cand_cext_chunks.append(c_ext.astype(np.float32, copy=False))
+
     batch = BatchedDecision(
         planes=torch.from_numpy(planes_np),
         globals=torch.from_numpy(globals_np),
@@ -548,6 +577,8 @@ def collate_decisions(
         cand_target_col=torch.from_numpy(np.concatenate(cand_tcol_chunks, axis=0)),
         cand_target_row=torch.from_numpy(np.concatenate(cand_trow_chunks, axis=0)),
         cand_has_target=torch.from_numpy(np.concatenate(cand_thas_chunks, axis=0)),
+        cand_choice_ids=torch.from_numpy(np.concatenate(cand_cid_chunks, axis=0)),
+        cand_choice_extras=torch.from_numpy(np.concatenate(cand_cext_chunks, axis=0)),
         cand_counts=cand_counts,
         batch_size=B,
         height=h,
@@ -661,6 +692,9 @@ class CivvisPolicyNet(nn.Module):
         ffn_dim: int = 512,
         num_loops: int = 7,
         end_turn_init_bias: float = 0.5,
+        use_choice_embeddings: bool = True,
+        choice_buckets: int = CHOICE_BUCKETS,
+        choice_extra_dim: int = CHOICE_EXTRA_DIM,
     ):
         super().__init__()
         self.d_model = d_model
@@ -669,6 +703,9 @@ class CivvisPolicyNet(nn.Module):
         self.transformer_layers = transformer_layers
         self.ffn_dim = ffn_dim
         self.num_loops = num_loops
+        self.use_choice_embeddings = use_choice_embeddings
+        self.choice_buckets = choice_buckets
+        self.choice_extra_dim = choice_extra_dim if use_choice_embeddings else 0
 
         self.map_encoder = LoopedHexMapEncoder(
             in_planes=NUM_PLANES,
@@ -742,13 +779,21 @@ class CivvisPolicyNet(nn.Module):
         )
 
         # Level-2 legal candidate pointer scorer
+        act_in_dim = ACTION_FEATURE_WIDTH + self.choice_extra_dim
         self.action_encoder = nn.Sequential(
-            nn.Linear(ACTION_FEATURE_WIDTH, d_model),
+            nn.Linear(act_in_dim, d_model),
             nn.LayerNorm(d_model),
             nn.SiLU(),
             nn.Linear(d_model, d_model),
             nn.SiLU(),
         )
+        if self.use_choice_embeddings:
+            # Two independent deterministic FNV-1a hash embedding tables (0 reserved for empty token)
+            self.choice_emb_1 = nn.Embedding(self.choice_buckets, d_model, padding_idx=0)
+            self.choice_emb_2 = nn.Embedding(self.choice_buckets, d_model, padding_idx=0)
+        else:
+            self.choice_emb_1 = None
+            self.choice_emb_2 = None
         cand_in = d_model + d_model + map_channels + ctx_dim  # 128+128+96+256 = 608
         self.candidate_head = nn.Sequential(
             nn.Linear(cand_in, 256),
@@ -762,6 +807,12 @@ class CivvisPolicyNet(nn.Module):
 
     def _init_weights(self, end_turn_init_bias: float) -> None:
         self.apply(lambda m: _ortho_init(m, gain=np.sqrt(2.0)))
+        if self.choice_emb_1 is not None and self.choice_emb_2 is not None:
+            nn.init.normal_(self.choice_emb_1.weight, mean=0.0, std=0.02)
+            nn.init.normal_(self.choice_emb_2.weight, mean=0.0, std=0.02)
+            with torch.no_grad():
+                self.choice_emb_1.weight[0].zero_()
+                self.choice_emb_2.weight[0].zero_()
         _ortho_init(self.value_head[-1], gain=1.0)
         _ortho_init(self.kind_head[-1], gain=0.01)
         _ortho_init(self.candidate_head[-1], gain=0.01)
@@ -836,7 +887,15 @@ class CivvisPolicyNet(nn.Module):
         kind_logits = self.kind_head(ctx)                  # [B, 88]
 
         # Score all M legal candidates in a single fused pass
-        act_emb = self.action_encoder(batch.cand_features)  # [M, 128]
+        if self.use_choice_embeddings:
+            act_in = torch.cat([batch.cand_features, batch.cand_choice_extras], dim=-1)
+            act_emb = self.action_encoder(act_in)  # [M, d_model]
+            c_emb = self.choice_emb_1(batch.cand_choice_ids[:, 0]) + self.choice_emb_2(
+                batch.cand_choice_ids[:, 1]
+            )
+            act_emb = act_emb + c_emb.to(act_emb.dtype)
+        else:
+            act_emb = self.action_encoder(batch.cand_features)  # [M, d_model]
         ent_ctx = tr_out[batch.cand_env_idx, batch.cand_ent_slot]  # [M, 128]
         tgt_map = map_grid[batch.cand_env_idx, :, batch.cand_target_row, batch.cand_target_col]  # [M, 96]
         tgt_map = tgt_map * batch.cand_has_target.to(tgt_map.dtype).unsqueeze(-1)

@@ -112,6 +112,7 @@ def load_policy_checkpoint(
     """Load a Phase 2 `CivvisPolicyNet` checkpoint and return `(model, payload)`."""
     ckpt = torch.load(path, map_location=device, weights_only=False)
     mc = ckpt.get("model_config", {})
+    use_choice = bool(mc.get("use_choice_embeddings", "choice_emb_1.weight" in ckpt["model_state"]))
     model = CivvisPolicyNet(
         map_channels=int(mc.get("map_channels", 96)),
         d_model=int(mc.get("d_model", 128)),
@@ -119,6 +120,9 @@ def load_policy_checkpoint(
         transformer_layers=int(mc.get("transformer_layers", 3)),
         ffn_dim=int(mc.get("ffn_dim", 512)),
         num_loops=int(mc.get("num_loops", 7)),
+        use_choice_embeddings=use_choice,
+        choice_buckets=int(mc.get("choice_buckets", 2048)),
+        choice_extra_dim=int(mc.get("choice_extra_dim", 8)),
     ).to(device)
     model.load_state_dict(ckpt["model_state"])
     return model, ckpt
@@ -339,13 +343,16 @@ class PPOTrainer:
             "total_env_steps": self.total_env_steps,
             "total_updates": self.total_updates,
             "model_config": {
-                "arch_version": 2,
+                "arch_version": 3,
                 "map_channels": self.model.map_channels,
                 "d_model": self.model.d_model,
                 "nhead": self.model.nhead,
                 "transformer_layers": self.model.transformer_layers,
                 "ffn_dim": self.model.ffn_dim,
                 "num_loops": self.model.num_loops,
+                "use_choice_embeddings": self.model.use_choice_embeddings,
+                "choice_buckets": self.model.choice_buckets,
+                "choice_extra_dim": self.model.choice_extra_dim,
                 "in_planes": len(PLANES),
                 "global_dim": GLOBAL_DIM,
                 "unit_dim": UNIT_FEATURE_DIM,

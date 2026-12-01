@@ -85,26 +85,32 @@ def get_mem_mb() -> Tuple[float, float]:
     return 0.0, 0.0
 
 
-def _action_sig(legal: Dict[str, Any], idx: int) -> Tuple[int, int, int, int, int]:
+def _action_sig(legal: Dict[str, Any], idx: int) -> Tuple[int, int, int, int, int, int, int]:
+    c_ids = legal.get("choice_ids")
+    h1 = int(c_ids[idx][0]) if c_ids is not None else 0
+    h2 = int(c_ids[idx][1]) if c_ids is not None else 0
     return (
         int(legal["kinds"][idx]),
         int(legal["entity_types"][idx]),
         int(legal["entity_ids"][idx]),
         int(legal["targets"][idx][0]),
         int(legal["targets"][idx][1]),
+        h1,
+        h2,
     )
 
 
-def _extract_item_label(desc: str) -> str:
-    """Parse item name from a `Produce(...)` description if available."""
-    low = desc.lower()
-    for key in ("settler", "builder", "scout", "warrior", "slinger", "archer", "spearman", "galley", "trader",
-                "campus", "library", "university", "holy_site", "shrine", "temple", "monument", "granary",
-                "water_mill", "commercial_hub", "market", "industrial_zone", "workshop", "harbor",
-                "theater_square", "amphitheater", "encampment", "barracks", "walls"):
-        if key in low:
-            return key
-    return desc[:40]
+def _extract_item_label(token: str) -> str:
+    """Parse canonical item label from a `produce:<category>:<name>` token."""
+    if token.startswith("produce:"):
+        parts = token.split(":")
+        if len(parts) >= 3:
+            if parts[1] == "formation" and len(parts) >= 4:
+                return f"{parts[2]}_f{parts[3]}"
+            if parts[1] in ("repair", "product", "project"):
+                return f"{parts[1]}:{parts[2]}"
+            return parts[2]
+    return token[:40] if token else "unknown"
 
 
 @torch.no_grad()
@@ -251,6 +257,7 @@ def diagnose_checkpoint(
                 seeds=[seed, seed],
                 ai_spec=expert,
                 max_samples_per_ep=4000,
+                include_tokens=True,
             )
             for ep in episodes:
                 if kept_games >= num_games:
@@ -296,8 +303,15 @@ def diagnose_checkpoint(
                     p_tgt = (int(leg["targets"][pred_idx][0]), int(leg["targets"][pred_idx][1]))
 
                     # Count exact bit-identical candidates to teacher's chosen action
+                    # (considering ALL model inputs: kind, entity, target, choice_ids, features, choice_extras)
                     feats = leg["features"]
                     f_t = feats[t_idx]
+                    c_ids = leg.get("choice_ids")
+                    c_ext = leg.get("choice_extras")
+                    t_c0 = int(c_ids[t_idx][0]) if c_ids is not None else 0
+                    t_c1 = int(c_ids[t_idx][1]) if c_ids is not None else 0
+                    p_c0 = int(c_ids[pred_idx][0]) if c_ids is not None else 0
+                    p_c1 = int(c_ids[pred_idx][1]) if c_ids is not None else 0
                     same_mask = (
                         (leg["kinds"] == t_kind)
                         & (leg["entity_types"] == t_ent[0])
@@ -305,10 +319,14 @@ def diagnose_checkpoint(
                         & (leg["targets"][:, 0] == t_tgt[0])
                         & (leg["targets"][:, 1] == t_tgt[1])
                     )
+                    if c_ids is not None:
+                        same_mask = same_mask & (c_ids[:, 0] == t_c0) & (c_ids[:, 1] == t_c1)
                     cand_same_sig = np.nonzero(same_mask)[0]
                     n_tied = 0
                     for j in cand_same_sig:
-                        if np.array_equal(feats[j], f_t):
+                        if np.array_equal(feats[j], f_t) and (
+                            c_ext is None or np.array_equal(c_ext[j], c_ext[t_idx])
+                        ):
                             n_tied += 1
                     is_dist = n_tied <= 1
 
@@ -349,16 +367,19 @@ def diagnose_checkpoint(
                                     exact_given_ekt_ok += 1
 
                     # Order-insensitive: does pred_idx match ANY action teacher takes in [i..end_of_turn]?
+                    # Note: predicting `end_turn` when teacher still has actions left is a premature end-turn,
+                    # NOT an order-swapped action, so never let `end_turn` match a non-end-turn step.
                     cur_turn = turns[i]
-                    pred_sig = (p_kind, p_ent[0], p_ent[1], p_tgt[0], p_tgt[1])
+                    pred_sig = (p_kind, p_ent[0], p_ent[1], p_tgt[0], p_tgt[1], p_c0, p_c1)
                     pred_fb = feats[pred_idx].tobytes()
                     matched_later = False
-                    j_step = i
-                    while j_step < m and turns[j_step] == cur_turn:
-                        if teacher_sigs[j_step] == pred_sig and teacher_feat_bytes[j_step] == pred_fb:
-                            matched_later = True
-                            break
-                        j_step += 1
+                    if p_kind != END_TURN_KIND or t_kind == END_TURN_KIND:
+                        j_step = i
+                        while j_step < m and turns[j_step] == cur_turn:
+                            if teacher_sigs[j_step] == pred_sig and teacher_feat_bytes[j_step] == pred_fb:
+                                matched_later = True
+                                break
+                            j_step += 1
                     if matched_later:
                         order_insens_ok += 1
                     if is_dist:
@@ -399,11 +420,19 @@ def diagnose_checkpoint(
                         if n_cp > 0:
                             cp_feats = feats[city_prod_idxs]
                             f_diff = float(np.max(np.abs(cp_feats - cp_feats[0])))
+                            if c_ids is not None:
+                                cp_cids = c_ids[city_prod_idxs]
+                                f_diff = max(f_diff, float(np.max(np.abs(cp_cids - cp_cids[0]))))
+                            if c_ext is not None:
+                                cp_cext = c_ext[city_prod_idxs]
+                                f_diff = max(f_diff, float(np.max(np.abs(cp_cext - cp_cext[0]))))
+                            cp_tgts = leg["targets"][city_prod_idxs]
+                            f_diff = max(f_diff, float(np.max(np.abs(cp_tgts - cp_tgts[0]))))
                             cp_logits = logits[city_prod_idxs]
                             l_diff = float(np.max(np.abs(cp_logits - cp_logits[0])))
-                            if f_diff == 0.0:
+                            if f_diff == 0.0 and n_cp > 1:
                                 prod_zero_feat_diff_n += 1
-                            if l_diff < 1e-5:
+                            if l_diff < 1e-5 and n_cp > 1:
                                 prod_zero_logit_diff_n += 1
                             if l_diff > prod_max_logit_diff:
                                 prod_max_logit_diff = l_diff
@@ -419,7 +448,7 @@ def diagnose_checkpoint(
                                 if p_ent == t_ent:
                                     prod_model_chose_same_city += 1
 
-                            descs = leg.get("descriptions")
+                            descs = leg.get("choice_tokens") or leg.get("descriptions")
                             if descs is not None:
                                 has_descriptions = True
                                 t_lbl = _extract_item_label(str(descs[t_idx]))
@@ -568,8 +597,19 @@ def diagnose_checkpoint(
         f"zero_feat_diff={pr['pct_decisions_with_zero_feature_diff_across_city_items']:.1f}% | "
         f"zero_logit_diff={pr['pct_decisions_with_zero_logit_diff_across_city_items']:.1f}% (max_dlogit={pr['max_logit_diff_across_same_city_items']:.6f}) | "
         f"P(teacher)={pr['mean_prob_on_teacher_item']:.4f} vs uniform_in_city={pr['expected_prob_if_uniform_within_city_produce']:.4f} | "
+        f"settler_n={pr['settler_decisions']} mean_P(settler|teacher=settler)={pr['mean_p_settler_when_teacher_builds_settler']} | "
         f"argmax_slot={pr['argmax_local_slot_distribution']}"
     )
+    if pr["confusion_by_item"]:
+        top_prod = sorted(
+            pr["confusion_by_item"].items(), key=lambda kv: -sum(kv[1].values())
+        )[:10]
+        log("[DIAG]   Produce confusion (teacher -> top model argmax items within city):")
+        for t_item, pred_map in top_prod:
+            tot_i = sum(pred_map.values())
+            hit_i = pred_map.get(t_item, 0)
+            top_p = ", ".join(f"{k}:{v}" for k, v in list(pred_map.items())[:4])
+            log(f"[DIAG]     {t_item:16s} n={tot_i:4d} hit={100.0*hit_i/tot_i:5.1f}% -> [{top_p}]")
     log("[DIAG]   Top action kinds:")
     for row in per_kind_rows[:12]:
         log(

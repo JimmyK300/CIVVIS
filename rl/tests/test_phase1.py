@@ -261,7 +261,8 @@ def test_mini_bptt_amp_ppo_rollout_update_and_checkpoint():
         ckpt_path = Path(tmp) / "test_ckpt.pt"
         trainer.save_checkpoint(ckpt_path, extra={"tag": "unit"})
         loaded, payload = load_policy_checkpoint(ckpt_path, device=dev)
-        assert payload["model_config"]["arch_version"] == 2
+        assert payload["model_config"]["arch_version"] >= 2
+        assert payload["model_config"]["use_choice_embeddings"] is True
         assert payload["model_config"]["num_loops"] == 7
         adapter = TorchPolicyAdapter(loaded, device=dev, num_envs=2, deterministic=True)
         acts_out, _ = adapter.act_batch(obs, legals)

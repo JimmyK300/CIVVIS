@@ -400,6 +400,7 @@ def main():
     parser = argparse.ArgumentParser(description="External supervisor for overnight streaming BC")
     parser.add_argument("--mode", choices=["overnight", "rehearsal", "stall-test"], default="overnight")
     parser.add_argument("--teacher", type=str, default="moonshot")
+    parser.add_argument("--run-tag", type=str, default="", help="Optional tag inserted in checkpoint/result prefixes, e.g. 'v2'")
     parser.add_argument("--arm1-minutes", type=float, default=240.0)
     parser.add_argument("--arm2-minutes", type=float, default=180.0)
     parser.add_argument("--stale-seconds", type=float, default=300.0)
@@ -460,24 +461,25 @@ def main():
                         p.unlink()
 
             sup.run_training_stage(
-                name="REHEARSAL_ARM1_1.33M",
+                name="REHEARSAL_ARM1_V2",
                 base_args=[
                     "--expert", args.teacher,
                     "--horizon-turns", "100",
-                    "--wave-episodes", "4",
-                    "--num-workers", "4",
+                    "--wave-episodes", "2",
+                    "--num-workers", "2",
                     "--batch-size", "128",
                     "--checkpoint-every-minutes", "1.5",
                     "--eval-every-minutes", "2.0",
                     "--val-num-seeds", "4",
                     "--eval-batch-envs", "4",
+                    "--max-priv-mb", "13000",
                     "--start-seed", "460000",
                     "--checkpoint-prefix", "rehearsal_arm1",
                     "--output", str(RL_DIR / "results" / "rehearsal_arm1.json"),
                 ],
                 last_ckpt=RL_DIR / "checkpoints" / "rehearsal_arm1_last.pt",
                 hard_wall_minutes=3.5,
-                wave_episodes=4,
+                wave_episodes=2,
             )
             sup.run_eval_stage(
                 name="REHEARSAL_ARM1_EVAL_8G",
@@ -495,12 +497,12 @@ def main():
                 hard_wall_minutes=5.0,
             )
             sup.run_training_stage(
-                name="REHEARSAL_ARM2_5.59M",
+                name="REHEARSAL_ARM2_4X_V2",
                 base_args=[
                     "--expert", args.teacher,
                     "--horizon-turns", "100",
-                    "--wave-episodes", "4",
-                    "--num-workers", "4",
+                    "--wave-episodes", "2",
+                    "--num-workers", "2",
                     "--batch-size", "96",
                     "--lr", "6e-4",
                     "--lr-min", "6e-5",
@@ -514,13 +516,14 @@ def main():
                     "--eval-every-minutes", "2.0",
                     "--val-num-seeds", "4",
                     "--eval-batch-envs", "4",
+                    "--max-priv-mb", "13000",
                     "--start-seed", "470000",
                     "--checkpoint-prefix", "rehearsal_arm2_4x",
                     "--output", str(RL_DIR / "results" / "rehearsal_arm2_4x.json"),
                 ],
                 last_ckpt=RL_DIR / "checkpoints" / "rehearsal_arm2_4x_last.pt",
                 hard_wall_minutes=3.5,
-                wave_episodes=4,
+                wave_episodes=2,
             )
             sup.run_eval_stage(
                 name="REHEARSAL_ARM2_EVAL_8G",
@@ -540,21 +543,28 @@ def main():
             sup.log("=== FULL REHEARSAL COMPLETE ===")
             return
 
-        # Real overnight run (teacher = moonshot, fresh start, finishes around 06:30)
+        # Real overnight run (teacher = moonshot, fresh v2 start with --run-tag v2)
+        tag = f"_{args.run_tag.strip()}" if args.run_tag.strip() else ""
+        arm1_prefix = f"bc_{args.teacher}{tag}_arm1"
+        arm2_prefix = f"bc_{args.teacher}{tag}_arm2_4x"
+        eval1_json = RL_DIR / "results" / f"eval_{args.teacher}{tag}_arm1_locked200.json"
+        eval2_json = RL_DIR / "results" / f"eval_{args.teacher}{tag}_arm2_locked200.json"
+
         now = datetime.now()
         eta_arm1 = now + timedelta(minutes=args.arm1_minutes)
         eta_eval1 = eta_arm1 + timedelta(minutes=25)
         eta_arm2 = eta_eval1 + timedelta(minutes=args.arm2_minutes)
         eta_done = eta_arm2 + timedelta(minutes=30)
         sup.log(
-            f"Overnight Schedule | Arm1={args.arm1_minutes:.0f}m (~{eta_arm1.strftime('%H:%M')}) -> "
+            f"Overnight Schedule | prefix1={arm1_prefix} prefix2={arm2_prefix} | "
+            f"Arm1={args.arm1_minutes:.0f}m (~{eta_arm1.strftime('%H:%M')}) -> "
             f"Eval1 (~{eta_eval1.strftime('%H:%M')}) -> Arm2={args.arm2_minutes:.0f}m (~{eta_arm2.strftime('%H:%M')}) -> "
             f"Eval2 (~{eta_done.strftime('%H:%M')})"
         )
 
-        # Stage 1: Arm 1 (1.33M) moonshot (resumes automatically if bc_moonshot_arm1_last.pt exists)
+        # Stage 1: Arm 1 (1.86M with choice embeddings)
         sup.run_training_stage(
-            name=f"ARM1_1.33M_{args.teacher}",
+            name=f"ARM1{tag.upper()}_{args.teacher}",
             base_args=[
                 "--expert", args.teacher,
                 "--horizon-turns", "100",
@@ -570,10 +580,10 @@ def main():
                 "--eval-batch-envs", "16",
                 "--max-priv-mb", "13000",
                 "--start-seed", "500000",
-                "--checkpoint-prefix", f"bc_{args.teacher}_arm1",
-                "--output", str(RL_DIR / "results" / f"bc_{args.teacher}_arm1.json"),
+                "--checkpoint-prefix", arm1_prefix,
+                "--output", str(RL_DIR / "results" / f"{arm1_prefix}.json"),
             ],
-            last_ckpt=RL_DIR / "checkpoints" / f"bc_{args.teacher}_arm1_last.pt",
+            last_ckpt=RL_DIR / "checkpoints" / f"{arm1_prefix}_last.pt",
             hard_wall_minutes=args.arm1_minutes + 15.0,
             wave_episodes=2,
             max_restarts=30,
@@ -581,80 +591,81 @@ def main():
 
         # Stage 2: Arm 1 locked 200-game test eval (2001..2100 x 2 seats)
         sup.run_eval_stage(
-            name=f"ARM1_LOCKED_200G_{args.teacher}",
-            best_ckpt=RL_DIR / "checkpoints" / f"bc_{args.teacher}_arm1_best.pt",
-            fallback_ckpt=RL_DIR / "checkpoints" / f"bc_{args.teacher}_arm1_last.pt",
+            name=f"ARM1{tag.upper()}_LOCKED_200G_{args.teacher}",
+            best_ckpt=RL_DIR / "checkpoints" / f"{arm1_prefix}_best.pt",
+            fallback_ckpt=RL_DIR / "checkpoints" / f"{arm1_prefix}_last.pt",
             eval_args=[
                 "--suite", "test",
                 "--horizon-turns", "100",
                 "--batch-envs", "20",
                 "--modes", "sto_guard,det_guard,sto_raw",
                 "--skip-controls",
-                "--output", str(RL_DIR / "results" / f"eval_{args.teacher}_arm1_locked200.json"),
+                "--output", str(eval1_json),
             ],
             hard_wall_minutes=50.0,
         )
 
-        # Stage 3: Arm 2 (~4.19x larger, 5.59M params) on disjoint seeds >= 2_000_000
-        sup.run_training_stage(
-            name=f"ARM2_5.59M_{args.teacher}",
-            base_args=[
-                "--expert", args.teacher,
-                "--horizon-turns", "100",
-                "--wave-episodes", "2",
-                "--num-workers", "2",
-                "--batch-size", "96",
-                "--lr", "6e-4",
-                "--lr-min", "6e-5",
-                "--lr-schedule-minutes", str(args.arm2_minutes),
-                "--map-channels", "192",
-                "--d-model", "256",
-                "--nhead", "8",
-                "--transformer-layers", "4",
-                "--ffn-dim", "1024",
-                "--num-loops", "7",
-                "--checkpoint-every-minutes", "10",
-                "--eval-every-minutes", "30",
-                "--val-num-seeds", "32",
-                "--eval-batch-envs", "16",
-                "--max-priv-mb", "13000",
-                "--start-seed", "2000000",
-                "--checkpoint-prefix", f"bc_{args.teacher}_arm2_4x",
-                "--output", str(RL_DIR / "results" / f"bc_{args.teacher}_arm2_4x.json"),
-            ],
-            last_ckpt=RL_DIR / "checkpoints" / f"bc_{args.teacher}_arm2_4x_last.pt",
-            hard_wall_minutes=args.arm2_minutes + 15.0,
-            wave_episodes=2,
-            max_restarts=30,
-        )
+        # Stage 3: Arm 2 (4x backbone + choice embeddings) on disjoint seeds >= 2_000_000
+        if args.arm2_minutes > 0:
+            sup.run_training_stage(
+                name=f"ARM2_4X{tag.upper()}_{args.teacher}",
+                base_args=[
+                    "--expert", args.teacher,
+                    "--horizon-turns", "100",
+                    "--wave-episodes", "2",
+                    "--num-workers", "2",
+                    "--batch-size", "96",
+                    "--lr", "6e-4",
+                    "--lr-min", "6e-5",
+                    "--lr-schedule-minutes", str(args.arm2_minutes),
+                    "--map-channels", "192",
+                    "--d-model", "256",
+                    "--nhead", "8",
+                    "--transformer-layers", "4",
+                    "--ffn-dim", "1024",
+                    "--num-loops", "7",
+                    "--checkpoint-every-minutes", "10",
+                    "--eval-every-minutes", "30",
+                    "--val-num-seeds", "32",
+                    "--eval-batch-envs", "16",
+                    "--max-priv-mb", "13000",
+                    "--start-seed", "2000000",
+                    "--checkpoint-prefix", arm2_prefix,
+                    "--output", str(RL_DIR / "results" / f"{arm2_prefix}.json"),
+                ],
+                last_ckpt=RL_DIR / "checkpoints" / f"{arm2_prefix}_last.pt",
+                hard_wall_minutes=args.arm2_minutes + 15.0,
+                wave_episodes=2,
+                max_restarts=30,
+            )
 
-        # Stage 4: Arm 2 locked 200-game test eval (2001..2100 x 2 seats)
-        sup.run_eval_stage(
-            name=f"ARM2_LOCKED_200G_{args.teacher}",
-            best_ckpt=RL_DIR / "checkpoints" / f"bc_{args.teacher}_arm2_4x_best.pt",
-            fallback_ckpt=RL_DIR / "checkpoints" / f"bc_{args.teacher}_arm2_4x_last.pt",
-            eval_args=[
-                "--suite", "test",
-                "--horizon-turns", "100",
-                "--batch-envs", "20",
-                "--modes", "sto_guard,det_guard,sto_raw",
-                "--skip-controls",
-                "--output", str(RL_DIR / "results" / f"eval_{args.teacher}_arm2_locked200.json"),
-            ],
-            hard_wall_minutes=60.0,
-        )
+            # Stage 4: Arm 2 locked 200-game test eval (2001..2100 x 2 seats)
+            sup.run_eval_stage(
+                name=f"ARM2_4X{tag.upper()}_LOCKED_200G_{args.teacher}",
+                best_ckpt=RL_DIR / "checkpoints" / f"{arm2_prefix}_best.pt",
+                fallback_ckpt=RL_DIR / "checkpoints" / f"{arm2_prefix}_last.pt",
+                eval_args=[
+                    "--suite", "test",
+                    "--horizon-turns", "100",
+                    "--batch-envs", "20",
+                    "--modes", "sto_guard,det_guard,sto_raw",
+                    "--skip-controls",
+                    "--output", str(eval2_json),
+                ],
+                hard_wall_minutes=60.0,
+            )
 
         # Stage 5 (non-critical): Held-out BC accuracy diagnostic on both best checkpoints
-        arm1_best = RL_DIR / "checkpoints" / f"bc_{args.teacher}_arm1_best.pt"
-        arm1_last = RL_DIR / "checkpoints" / f"bc_{args.teacher}_arm1_last.pt"
-        arm2_best = RL_DIR / "checkpoints" / f"bc_{args.teacher}_arm2_4x_best.pt"
-        arm2_last = RL_DIR / "checkpoints" / f"bc_{args.teacher}_arm2_4x_last.pt"
+        arm1_best = RL_DIR / "checkpoints" / f"{arm1_prefix}_best.pt"
+        arm1_last = RL_DIR / "checkpoints" / f"{arm1_prefix}_last.pt"
+        arm2_best = RL_DIR / "checkpoints" / f"{arm2_prefix}_best.pt"
+        arm2_last = RL_DIR / "checkpoints" / f"{arm2_prefix}_last.pt"
+        diag_ckpts = [arm1_best if arm1_best.is_file() else arm1_last]
+        if args.arm2_minutes > 0:
+            diag_ckpts.append(arm2_best if arm2_best.is_file() else arm2_last)
         sup.run_diag_stage(
-            name=f"POST_DIAG_64G_{args.teacher}",
-            checkpoints=[
-                arm1_best if arm1_best.is_file() else arm1_last,
-                arm2_best if arm2_best.is_file() else arm2_last,
-            ],
+            name=f"POST_DIAG_64G{tag.upper()}_{args.teacher}",
+            checkpoints=diag_ckpts,
             teacher=args.teacher,
             num_games=64,
             hard_wall_minutes=15.0,

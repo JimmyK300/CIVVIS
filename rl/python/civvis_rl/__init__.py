@@ -6,6 +6,8 @@ from typing import List, Optional
 from civvis_rl._native import (
     ACTION_FEATURE_WIDTH,
     ACTION_KINDS,
+    CHOICE_BUCKETS,
+    CHOICE_EXTRA_DIM,
     CITY_FEATURE_DIM,
     ENTITY_TYPES,
     GLOBAL_DIM,

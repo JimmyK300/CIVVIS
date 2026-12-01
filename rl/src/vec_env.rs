@@ -30,6 +30,7 @@ enum WorkerCmd {
     },
     LegalActions {
         include_features: Option<bool>,
+        include_tokens: bool,
         reply: mpsc::Sender<LegalActionsData>,
     },
     Step {
@@ -114,9 +115,10 @@ impl CivvisVecEnvCore {
                             }
                             WorkerCmd::LegalActions {
                                 include_features,
+                                include_tokens,
                                 reply,
                             } => {
-                                let _ = reply.send(env.legal_actions(include_features));
+                                let _ = reply.send(env.legal_actions_with_tokens(include_features, include_tokens));
                             }
                             WorkerCmd::Step { action_idx, reply } => {
                                 let _ = reply.send(env.step(action_idx));
@@ -268,12 +270,14 @@ impl CivvisVecEnvCore {
     pub fn legal_actions_all(
         &self,
         include_features: Option<bool>,
+        include_tokens: bool,
     ) -> Result<Vec<LegalActionsData>, String> {
         let mut rxs = Vec::with_capacity(self.num_envs);
         for w in &self.workers {
             let (tx, rx) = mpsc::channel();
             w.tx.send(WorkerCmd::LegalActions {
                 include_features,
+                include_tokens,
                 reply: tx,
             })
             .map_err(|_| "worker channel closed".to_string())?;
@@ -633,6 +637,7 @@ enum RecorderCmd {
         seed: u64,
         ai_spec: String,
         max_samples: usize,
+        include_tokens: bool,
         reply: mpsc::Sender<Result<ExpertEpisode, String>>,
     },
     Shutdown,
@@ -669,6 +674,7 @@ impl ExpertRecorderPoolCore {
                                 seed,
                                 ai_spec,
                                 max_samples,
+                                include_tokens,
                                 reply,
                             } => {
                                 let res = (|| {
@@ -679,7 +685,12 @@ impl ExpertRecorderPoolCore {
                                             env_opt.insert(created)
                                         }
                                     };
-                                    env.record_expert_episode(&ai_spec, seed, max_samples)
+                                    env.record_expert_episode_with_tokens(
+                                        &ai_spec,
+                                        seed,
+                                        max_samples,
+                                        include_tokens,
+                                    )
                                 })();
                                 let _ = reply.send(res);
                             }
@@ -707,6 +718,7 @@ impl ExpertRecorderPoolCore {
         seeds: Vec<u64>,
         ai_spec: String,
         max_samples_per_ep: usize,
+        include_tokens: bool,
     ) -> Result<Vec<ExpertEpisode>, String> {
         if seeds.is_empty() {
             return Ok(Vec::new());
@@ -720,6 +732,7 @@ impl ExpertRecorderPoolCore {
                 seed,
                 ai_spec: ai_spec.clone(),
                 max_samples: max_samples_per_ep,
+                include_tokens,
                 reply: tx,
             })
             .map_err(|_| "recorder worker channel closed".to_string())?;

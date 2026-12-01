@@ -448,6 +448,9 @@ def _run_streaming_bc(args: argparse.Namespace, log) -> None:
     if args.resume and Path(args.resume).is_file():
         resume_payload = torch.load(args.resume, map_location=device, weights_only=False)
         mc = resume_payload.get("model_config", {})
+        use_choice = bool(
+            mc.get("use_choice_embeddings", "choice_emb_1.weight" in resume_payload["model_state"])
+        )
         model = CivvisPolicyNet(
             map_channels=int(mc.get("map_channels", args.map_channels)),
             d_model=int(mc.get("d_model", args.d_model)),
@@ -455,6 +458,9 @@ def _run_streaming_bc(args: argparse.Namespace, log) -> None:
             transformer_layers=int(mc.get("transformer_layers", args.transformer_layers)),
             ffn_dim=int(mc.get("ffn_dim", args.ffn_dim)),
             num_loops=int(mc.get("num_loops", args.num_loops)),
+            use_choice_embeddings=use_choice,
+            choice_buckets=int(mc.get("choice_buckets", 2048)),
+            choice_extra_dim=int(mc.get("choice_extra_dim", 8)),
         ).to(device)
         model.load_state_dict(resume_payload["model_state"])
     else:
@@ -553,13 +559,16 @@ def _run_streaming_bc(args: argparse.Namespace, log) -> None:
             "total_env_steps": total_samples,
             "total_updates": total_steps,
             "model_config": {
-                "arch_version": 2,
+                "arch_version": 3,
                 "map_channels": model.map_channels,
                 "d_model": model.d_model,
                 "nhead": model.nhead,
                 "transformer_layers": model.transformer_layers,
                 "ffn_dim": model.ffn_dim,
                 "num_loops": model.num_loops,
+                "use_choice_embeddings": model.use_choice_embeddings,
+                "choice_buckets": model.choice_buckets,
+                "choice_extra_dim": model.choice_extra_dim,
                 "in_planes": len(PLANES),
                 "global_dim": GLOBAL_DIM,
                 "unit_dim": UNIT_FEATURE_DIM,

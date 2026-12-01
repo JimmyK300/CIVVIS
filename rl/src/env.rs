@@ -20,7 +20,7 @@ use civvis::action_space::{
 };
 use civvis::ai::{Ai, BasicAi};
 use civvis::elo::builtin_send_ai;
-use civvis::game::{Action, Game, GameOptions, UnitDelta};
+use civvis::game::{Action, Game, GameOptions, Item, UnitDelta};
 use civvis::hex;
 use civvis::obs::visibility;
 use civvis::obs_tensor::{obs_tensor, PLANES as BASE_PLANES};
@@ -63,6 +63,38 @@ pub const GLOBAL_DIM: usize = 43 + 9; // 52
 pub const UNIT_FEATURE_DIM: usize = 14;
 /// Per-city feature vector width in `ObservationData::city_features`.
 pub const CITY_FEATURE_DIM: usize = 15;
+/// Number of hash buckets per independent choice-identity embedding table (0 = empty).
+pub const CHOICE_BUCKETS: usize = 2048;
+/// Cheap per-candidate numeric choice extras:
+/// `[cost_norm, turns_norm, is_civilian_unit, is_military_unit, is_district, is_building, is_wonder, is_project_or_repair]`.
+pub const CHOICE_EXTRA_DIM: usize = 8;
+
+const FNV_SEED_1: u64 = 0x0000_0000_0000_0000;
+const FNV_SEED_2: u64 = 0x9e37_79b9_7f4a_7c15;
+
+/// Deterministic cross-process FNV-1a 64-bit hash mapped to `1..CHOICE_BUCKETS`
+/// (`0` strictly reserved for empty token).
+pub fn fnv1a_bucket(token: &str, seed: u64) -> i32 {
+    if token.is_empty() {
+        return 0;
+    }
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325u64 ^ seed;
+    for &b in token.as_bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3u64);
+    }
+    h ^= h >> 33;
+    h = h.wrapping_mul(0xff51_afd7_ed55_8ccdu64);
+    h ^= h >> 33;
+    1 + (h % ((CHOICE_BUCKETS - 1) as u64)) as i32
+}
+
+pub fn hash_choice_token(token: &str) -> (i32, i32) {
+    (
+        fnv1a_bucket(token, FNV_SEED_1),
+        fnv1a_bucket(token, FNV_SEED_2),
+    )
+}
 
 /// Configuration for a deterministic CIVVIS RL environment.
 #[derive(Clone, Debug)]
@@ -304,6 +336,353 @@ pub fn build_seat_ais(
     Ok(ais)
 }
 
+/// Extract fog-honest capital/city position for a player if explored by `viewer_pid`.
+fn player_explored_city_pos(g: &Game, viewer_pid: usize, target_player: usize) -> Option<Pos> {
+    let explored = &g.players[viewer_pid].explored;
+    let mut best: Option<(bool, u32, Pos)> = None;
+    for c in g.cities.values() {
+        if c.owner == target_player && explored.contains(&c.pos) {
+            let cand = (c.is_capital, c.id, c.pos);
+            match best {
+                None => best = Some(cand),
+                Some((is_cap, cid, _)) => {
+                    if (cand.0 && !is_cap) || (cand.0 == is_cap && cand.1 < cid) {
+                        best = Some(cand);
+                    }
+                }
+            }
+        }
+    }
+    best.map(|(_, _, p)| p)
+}
+
+fn player_civ_tag(g: &Game, target_player: usize) -> &str {
+    g.players
+        .get(target_player)
+        .map(|p| p.civ.as_str())
+        .unwrap_or("unknown")
+}
+
+/// Canonical, entity-ID-free and position-free choice token for ANY `Action`.
+/// Exhaustive match so no `Action` variant can ever be silently dropped.
+pub fn action_choice_token(g: &Game, action: &Action) -> String {
+    match action {
+        Action::Produce { item, .. } => match item {
+            Item::Unit { unit } => format!("produce:unit:{}", unit.as_str()),
+            Item::Formation { unit, formation } => {
+                format!("produce:formation:{}:{}", unit.as_str(), formation)
+            }
+            Item::Building { building } => format!("produce:building:{}", building.as_str()),
+            Item::District { district, .. } => format!("produce:district:{}", district.as_str()),
+            Item::Wonder { wonder, .. } => format!("produce:wonder:{}", wonder.as_str()),
+            Item::Repair { repair, .. } => format!("produce:repair:{}", repair.as_str()),
+            Item::Project { project } => format!("produce:project:{}", project.as_str()),
+            Item::Product { product } => format!("produce:product:{}", product.as_str()),
+        },
+        Action::Buy {
+            unit,
+            formation,
+            currency,
+            ..
+        } => format!("buy:{}:{}:{}", currency, unit.as_str(), formation),
+        Action::BuyBuilding {
+            building, currency, ..
+        } => format!("buy_building:{}:{}", currency, building.as_str()),
+        Action::BuyDistrict {
+            district, currency, ..
+        } => format!("buy_district:{}:{}", currency, district.as_str()),
+        Action::Improve { improvement, .. } => format!("improve:{}", improvement.as_str()),
+        Action::MoveProduct { product, .. } => format!("move_product:{}", product.as_str()),
+        Action::Research { tech } => format!("research:{}", tech.as_str()),
+        Action::Civic { civic } => format!("civic:{}", civic.as_str()),
+        Action::Government { government } => format!("government:{}", government.as_str()),
+        Action::SlotPolicy { policy } => format!("slot_policy:{}", policy.as_str()),
+        Action::UnslotPolicy { policy } => format!("unslot_policy:{}", policy.as_str()),
+        Action::Promote { promotion, .. } => format!("promote:{}", promotion.as_str()),
+        Action::Upgrade { to, .. } => format!("upgrade:{}", to),
+        Action::SpyMission { mission, .. } => format!("spy_mission:{}", mission),
+        Action::PromoteSpy { promotion, .. } => format!("promote_spy:{}", promotion.as_str()),
+        Action::ChooseDedication { dedication } => format!("dedication:{}", dedication.as_str()),
+        Action::RecruitGreatPerson { kind } => format!("recruit_gp:{}", kind),
+        Action::PatronizeGreatPerson { kind, currency } => {
+            format!("patronize_gp:{}:{}", currency, kind)
+        }
+        Action::ChoosePantheon { belief } => format!("pantheon:{}", belief.as_str()),
+        Action::ChooseSecretSociety { society } => format!("society:{}", society.as_str()),
+        Action::AppointGovernor { governor, .. } => format!("appoint_gov:{}", governor.as_str()),
+        Action::ReassignGovernor { governor, .. } => format!("reassign_gov:{}", governor.as_str()),
+        Action::PromoteGovernor {
+            governor,
+            promotion,
+        } => format!("promote_gov:{}:{}", governor.as_str(), promotion.as_str()),
+        Action::FoundReligion { follower, founder } => {
+            format!("religion:{}:{}", follower.as_str(), founder.as_str())
+        }
+        Action::EvangelizeBelief { belief, .. } => format!("evangelize:{}", belief.as_str()),
+        Action::WmdStrike { thermonuclear, .. } => {
+            if *thermonuclear {
+                "wmd:thermo".to_string()
+            } else {
+                "wmd:nuke".to_string()
+            }
+        }
+        Action::AimMassDriver { ore, .. } => format!("mass_driver:{}", ore.as_str()),
+        Action::CongressVote {
+            resolution,
+            choice,
+            votes,
+        } => format!("congress:{}:{}:{}", resolution.as_str(), choice, votes),
+        Action::SendEnvoy { player } => format!("envoy:{}", player_civ_tag(g, *player)),
+        Action::LevyMilitary { player } => format!("levy:{}", player_civ_tag(g, *player)),
+        Action::DeclareWar { player } => format!("declare_war:{}", player_civ_tag(g, *player)),
+        Action::DeclareWarWithCasusBelli {
+            player,
+            casus_belli,
+        } => format!("war_cb:{}:{}", player_civ_tag(g, *player), casus_belli),
+        Action::MakePeace { player } => format!("make_peace:{}", player_civ_tag(g, *player)),
+        Action::Denounce { player } => format!("denounce:{}", player_civ_tag(g, *player)),
+        Action::SendDelegation { player } => format!("delegation:{}", player_civ_tag(g, *player)),
+        Action::SendEmbassy { player } => format!("embassy:{}", player_civ_tag(g, *player)),
+        Action::ProposeDefensivePact { player } => {
+            format!("defensive_pact:{}", player_civ_tag(g, *player))
+        }
+        Action::ProposeJointWar { player, target } => format!(
+            "joint_war:{}:{}",
+            player_civ_tag(g, *player),
+            player_civ_tag(g, *target)
+        ),
+        Action::RequestPromise { player, promise } => {
+            format!("promise:{}:{}", player_civ_tag(g, *player), promise)
+        }
+        Action::DemandGold { player, gold } => {
+            format!("demand_gold:{}:{}", player_civ_tag(g, *player), (*gold as i64))
+        }
+        Action::ProposeDeal {
+            player,
+            give_gold,
+            request_gold,
+            open_borders,
+            friendship,
+            peace,
+            alliance,
+        } => format!(
+            "deal:{}:g{}:r{}:ob{}:fr{}:p{}:al{}",
+            player_civ_tag(g, *player),
+            (*give_gold as i64),
+            (*request_gold as i64),
+            *open_borders as u8,
+            *friendship as u8,
+            *peace as u8,
+            alliance.as_deref().unwrap_or("")
+        ),
+        Action::Trade {
+            player,
+            offer,
+            request,
+        } => format!(
+            "trade:{}:{:?}:{:?}",
+            player_civ_tag(g, *player),
+            offer,
+            request
+        ),
+        Action::AcceptDeal { deal } => format!("accept_deal:{}", deal % 16),
+        Action::RejectDeal { deal } => format!("reject_deal:{}", deal % 16),
+        // Spatial / entity-only actions (no choice payload)
+        Action::Move { .. }
+        | Action::MoveTo { .. }
+        | Action::Swap { .. }
+        | Action::Attack { .. }
+        | Action::Ranged { .. }
+        | Action::FoundCity { .. }
+        | Action::FoundCorporation { .. }
+        | Action::ContributeProject { .. }
+        | Action::ContributeDistrict { .. }
+        | Action::PerformConcert { .. }
+        | Action::UpgradeUnit { .. }
+        | Action::DisbandUnit { .. }
+        | Action::Pillage { .. }
+        | Action::RepairImprovement { .. }
+        | Action::CoastalRaid { .. }
+        | Action::AirRebase { .. }
+        | Action::AirStrike { .. }
+        | Action::AirPillage { .. }
+        | Action::PriorityTarget { .. }
+        | Action::AirPatrol { .. }
+        | Action::BuyPlot { .. }
+        | Action::AssignSpy { .. }
+        | Action::Fortify { .. }
+        | Action::CombineUnits { .. }
+        | Action::LinkUnits { .. }
+        | Action::UnlinkUnits { .. }
+        | Action::TradeRoute { .. }
+        | Action::AssignGovernor { .. }
+        | Action::Spread { .. }
+        | Action::TheologicalAttack { .. }
+        | Action::CondemnHeretic { .. }
+        | Action::HealReligious { .. }
+        | Action::RemoveHeresy { .. }
+        | Action::LaunchInquisition { .. }
+        | Action::ConvertBarbarians { .. }
+        | Action::CityStrike { .. }
+        | Action::MassDriverStrike { .. }
+        | Action::BuildRailroad { .. }
+        | Action::EncampmentStrike { .. }
+        | Action::DistrictStrike { .. }
+        | Action::KeepCity { .. }
+        | Action::RazeCity { .. }
+        | Action::LiberateCity { .. }
+        | Action::EndTurn => String::new(),
+    }
+}
+
+/// Cheap per-candidate numeric choice extras:
+/// `[cost_norm, turns_norm, is_civilian_unit, is_military_unit, is_district, is_building, is_wonder, is_project_or_repair]`.
+fn action_choice_extras(
+    g: &Game,
+    pid: usize,
+    sci_pt: f64,
+    cul_pt: f64,
+    action: &Action,
+) -> [f32; CHOICE_EXTRA_DIM] {
+    let mut out = [0.0f32; CHOICE_EXTRA_DIM];
+    match action {
+        Action::Produce { city, item } => {
+            let cost = g.item_cost_for_city(pid, *city, item).max(0.0);
+            let mult = g.item_prod_mult(pid, *city, Some(item)).max(0.1);
+            let prod_rate = (g.city_yields(*city).production * mult).max(0.5);
+            out[0] = (cost as f32 / 500.0).clamp(0.0, 2.0);
+            out[1] = ((cost / prod_rate) as f32 / 30.0).clamp(0.0, 2.0);
+            match item {
+                Item::Unit { unit } => {
+                    let is_civ = g
+                        .rules
+                        .units
+                        .get(unit.as_str())
+                        .is_some_and(|s| !matches!(s.class.as_str(), "military" | "support" | "religious"));
+                    if is_civ {
+                        out[2] = 1.0;
+                    } else {
+                        out[3] = 1.0;
+                    }
+                }
+                Item::Formation { .. } => out[3] = 1.0,
+                Item::District { .. } => out[4] = 1.0,
+                Item::Building { .. } => out[5] = 1.0,
+                Item::Wonder { .. } => out[6] = 1.0,
+                Item::Project { .. } | Item::Product { .. } | Item::Repair { .. } => out[7] = 1.0,
+            }
+        }
+        Action::Buy {
+            unit,
+            formation,
+            currency,
+            ..
+        } => {
+            let base_cost = g.rules.units.get(unit.as_str()).map_or(0.0, |u| u.cost);
+            let fmult = match formation {
+                1 => 2.0,
+                2 => 3.0,
+                _ => 1.0,
+            };
+            let mult = if currency == "faith" { 2.0 } else { 4.0 };
+            let cost = g.game_speed.scale(base_cost) * fmult * mult;
+            out[0] = (cost as f32 / 1000.0).clamp(0.0, 2.0);
+            let is_civ = g
+                .rules
+                .units
+                .get(unit.as_str())
+                .is_some_and(|s| !matches!(s.class.as_str(), "military" | "support" | "religious"));
+            if is_civ {
+                out[2] = 1.0;
+            } else {
+                out[3] = 1.0;
+            }
+        }
+        Action::BuyBuilding {
+            building, currency, ..
+        } => {
+            let base_cost = g
+                .rules
+                .buildings
+                .get(building.as_str())
+                .map_or(0.0, |b| b.cost);
+            let mult = if currency == "faith" { 2.0 } else { 4.0 };
+            let cost = g.game_speed.scale(base_cost) * mult;
+            out[0] = (cost as f32 / 1000.0).clamp(0.0, 2.0);
+            out[5] = 1.0;
+        }
+        Action::BuyDistrict {
+            district, currency, ..
+        } => {
+            let base_cost = g
+                .rules
+                .districts
+                .get(district.as_str())
+                .map_or(0.0, |d| d.cost);
+            let mult = if currency == "faith" { 2.0 } else { 4.0 };
+            let cost = g.game_speed.scale(base_cost) * mult;
+            out[0] = (cost as f32 / 1000.0).clamp(0.0, 2.0);
+            out[4] = 1.0;
+        }
+        Action::Research { tech } => {
+            let cost = g.tech_cost(tech.as_str()).max(0.0);
+            out[0] = (cost as f32 / 500.0).clamp(0.0, 2.0);
+            out[1] = ((cost / sci_pt.max(1.0)) as f32 / 30.0).clamp(0.0, 2.0);
+        }
+        Action::Civic { civic } => {
+            let cost = g.civic_cost(civic.as_str()).max(0.0);
+            out[0] = (cost as f32 / 500.0).clamp(0.0, 2.0);
+            out[1] = ((cost / cul_pt.max(1.0)) as f32 / 30.0).clamp(0.0, 2.0);
+        }
+        _ => {}
+    }
+    out
+}
+
+/// Extract hierarchical entity metadata and optional target hex from any `Action`,
+/// resolving city/unit/player target positions from `g` so trade routes, spies,
+/// district placements, swaps, and envoys are spatially grounded and distinct.
+pub fn classify_action_in_world(g: &Game, pid: usize, action: &Action) -> (i8, i64, (i32, i32)) {
+    let (et, eid, base_tgt) = classify_action(action);
+    if base_tgt != (-1, -1) {
+        return (et, eid, base_tgt);
+    }
+    let resolved = match action {
+        Action::Produce { item, .. } => match item {
+            Item::District { pos, .. } | Item::Wonder { pos, .. } | Item::Repair { pos, .. } => {
+                Some(*pos)
+            }
+            _ => None,
+        },
+        Action::TradeRoute { city, .. }
+        | Action::AssignSpy { city, .. }
+        | Action::ContributeProject { city, .. }
+        | Action::ContributeDistrict { city, .. } => g.cities.get(city).map(|c| c.pos),
+        Action::MoveProduct { to, .. } => g.cities.get(to).map(|c| c.pos),
+        Action::Swap { other, .. } => g.units.get(other).map(|u| u.pos),
+        Action::CombineUnits { with, .. } | Action::LinkUnits { with, .. } => {
+            g.units.get(with).map(|u| u.pos)
+        }
+        Action::CondemnHeretic { target_unit, .. } => g.units.get(target_unit).map(|u| u.pos),
+        Action::SendEnvoy { player }
+        | Action::LevyMilitary { player }
+        | Action::DeclareWar { player }
+        | Action::DeclareWarWithCasusBelli { player, .. }
+        | Action::MakePeace { player }
+        | Action::Denounce { player }
+        | Action::SendDelegation { player }
+        | Action::SendEmbassy { player }
+        | Action::ProposeDefensivePact { player }
+        | Action::ProposeJointWar { player, .. }
+        | Action::RequestPromise { player, .. }
+        | Action::DemandGold { player, .. }
+        | Action::ProposeDeal { player, .. }
+        | Action::Trade { player, .. } => player_explored_city_pos(g, pid, *player),
+        _ => None,
+    };
+    (et, eid, resolved.unwrap_or((-1, -1)))
+}
+
 /// Extract hierarchical entity metadata and optional target hex from any `Action`.
 pub fn classify_action(action: &Action) -> (i8, i64, (i32, i32)) {
     if let Some(uid) = acting_unit(action) {
@@ -422,6 +801,9 @@ pub struct LegalActionsData {
     pub entity_types: Vec<i8>,
     pub entity_ids: Vec<i64>,
     pub targets: Vec<i32>,
+    pub choice_ids: Vec<i32>,
+    pub choice_extras: Vec<f32>,
+    pub choice_tokens: Option<Vec<String>>,
     pub end_turn_idx: i32,
 }
 
@@ -995,6 +1377,14 @@ impl CivvisEnvCore {
     /// decision point, returning kind IDs, kind mask, optional 136-dim action
     /// features, and hierarchical entity metadata.
     pub fn legal_actions(&mut self, include_features: Option<bool>) -> LegalActionsData {
+        self.legal_actions_with_tokens(include_features, false)
+    }
+
+    pub fn legal_actions_with_tokens(
+        &mut self,
+        include_features: Option<bool>,
+        include_tokens: bool,
+    ) -> LegalActionsData {
         let with_features = include_features.unwrap_or(self.cfg.include_action_features);
         if self.is_done() {
             self.cached_actions.clear();
@@ -1008,6 +1398,9 @@ impl CivvisEnvCore {
                 entity_types: Vec::new(),
                 entity_ids: Vec::new(),
                 targets: Vec::new(),
+                choice_ids: Vec::new(),
+                choice_extras: Vec::new(),
+                choice_tokens: if include_tokens { Some(Vec::new()) } else { None },
                 end_turn_idx: -1,
             };
         }
@@ -1044,17 +1437,50 @@ impl CivvisEnvCore {
         let mut entity_types = Vec::with_capacity(count);
         let mut entity_ids = Vec::with_capacity(count);
         let mut targets = Vec::with_capacity(count * 2);
+        let mut choice_ids = Vec::with_capacity(count * 2);
+        let mut choice_extras = Vec::with_capacity(count * CHOICE_EXTRA_DIM);
+        let mut choice_tokens = if include_tokens {
+            Some(Vec::with_capacity(count))
+        } else {
+            None
+        };
         let mut end_turn_idx: i32 = -1;
 
-        for (idx, action) in actions.iter().enumerate() {
-            if matches!(action, Action::EndTurn) {
-                end_turn_idx = idx as i32;
+        {
+            let g = self.active_world();
+            // Compute empire science/culture per turn once for tech/civic ETA normalization
+            let mut sci_pt = 0.0f64;
+            let mut cul_pt = 0.0f64;
+            for c in g.cities.values() {
+                if c.owner == pid {
+                    let cy = g.city_yields(c.id);
+                    sci_pt += cy.science;
+                    cul_pt += cy.culture;
+                }
             }
-            let (etype, eid, (tq, tr)) = classify_action(action);
-            entity_types.push(etype);
-            entity_ids.push(eid);
-            targets.push(tq);
-            targets.push(tr);
+            sci_pt = sci_pt.max(1.0);
+            cul_pt = cul_pt.max(1.0);
+
+            for (idx, action) in actions.iter().enumerate() {
+                if matches!(action, Action::EndTurn) {
+                    end_turn_idx = idx as i32;
+                }
+                let (etype, eid, (tq, tr)) = classify_action_in_world(g, pid, action);
+                entity_types.push(etype);
+                entity_ids.push(eid);
+                targets.push(tq);
+                targets.push(tr);
+
+                let tok = action_choice_token(g, action);
+                let (h1, h2) = hash_choice_token(&tok);
+                choice_ids.push(h1);
+                choice_ids.push(h2);
+                let extras = action_choice_extras(g, pid, sci_pt, cul_pt, action);
+                choice_extras.extend_from_slice(&extras);
+                if let Some(ref mut toks) = choice_tokens {
+                    toks.push(tok);
+                }
+            }
         }
 
         self.cached_actions = actions;
@@ -1069,6 +1495,9 @@ impl CivvisEnvCore {
             entity_types,
             entity_ids,
             targets,
+            choice_ids,
+            choice_extras,
+            choice_tokens,
             end_turn_idx,
         }
     }
@@ -1535,6 +1964,16 @@ impl CivvisEnvCore {
         seed: u64,
         max_samples: usize,
     ) -> Result<ExpertEpisode, String> {
+        self.record_expert_episode_with_tokens(ai_spec, seed, max_samples, false)
+    }
+
+    pub fn record_expert_episode_with_tokens(
+        &mut self,
+        ai_spec: &str,
+        seed: u64,
+        max_samples: usize,
+        include_tokens: bool,
+    ) -> Result<ExpertEpisode, String> {
         self.reset(Some(seed))?;
         let rl_seat = self.cfg.rl_seat;
         let mut agent = build_ai_by_name(ai_spec, seed ^ 0x4558_5045_5254_0000u64)?;
@@ -1601,7 +2040,7 @@ impl CivvisEnvCore {
                 // if `EndTurn` is legal, step it normally; otherwise force-close the
                 // turn so simultaneous cycles always commit and `game.turn` advances.
                 if matches!(expert_act, Action::EndTurn) {
-                    let legal = self.legal_actions(Some(true));
+                    let legal = self.legal_actions_with_tokens(Some(true), include_tokens);
                     if legal.end_turn_idx >= 0 {
                         let idx = legal.end_turn_idx as usize;
                         let obs = self.observe();
@@ -1635,7 +2074,7 @@ impl CivvisEnvCore {
                             _ => break,
                         };
                         let cur_dist = hex::wdistance(cur_pos, to, self.active_world().map.width);
-                        let legal = self.legal_actions(Some(true));
+                        let legal = self.legal_actions_with_tokens(Some(true), include_tokens);
                         let best_move = self
                             .cached_actions
                             .iter()
@@ -1668,7 +2107,7 @@ impl CivvisEnvCore {
                     continue;
                 }
 
-                let legal = self.legal_actions(Some(true));
+                let legal = self.legal_actions_with_tokens(Some(true), include_tokens);
                 if let Some(idx) = self.cached_actions.iter().position(|a| a == &expert_act) {
                     let obs = self.observe();
                     let turn = obs.turn;
