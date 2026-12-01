@@ -1153,14 +1153,8 @@ impl CivvisEnvCore {
 
     fn commit_simultaneous_cycle(&mut self, sim: ActiveSimCycle) {
         let rl_seat = self.cfg.rl_seat;
-        // Reconstruct UnitDelta for the RL seat by comparing its snapshot against final rl_world.
-        // We compute a fresh snapshot-delta on a lightweight clone of rl_world's start? Actually
-        // UnitDelta is only used for `sim_census.unit_conflicts` diagnostics; let's compute the
-        // exact delta using `Units::delta_since` by storing the unit snapshot on a UnitSnapshot?
-        // Since `Units::snapshot()` returns a private/public type, let's check: we have
-        // `sim.rl_world.units.snapshot()`! For exactness, we use an empty UnitDelta on RL or
-        // capture `UnitSnapshot` directly. Wait: let's see if UnitDelta::default() exists or use
-        // `sim.rl_world.units.delta_since(&sim.rl_world.units.snapshot())` (zero-conflict self delta).
+        // Compute a zero-conflict self-delta placeholder for the RL seat; `commit_cycle`
+        // applies the exact `sim.rl_actions` vector and only uses `UnitDelta` for census telemetry.
         let rl_delta = {
             let snap = sim.rl_world.units.snapshot();
             let _ = &sim.rl_unit_snapshot;
