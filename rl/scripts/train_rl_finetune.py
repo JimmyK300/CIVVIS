@@ -7,9 +7,10 @@ Design (free-sim science/culture fine-tune probe):
   2. Environment matches eval identically: 2-player Duel, 100 turns, simultaneous,
      barbarians ON, vs `stock`, balanced seats (half seat-0, half seat-1),
      `TurnCycleGuard` ON, `max_actions_per_turn=48`, training seeds `>= 3_000_000`.
-  3. Potential-based reward from committed observation globals (no score/win term):
+  3. Potential-based reward from active planning-world observation globals (no score/win term):
        Phi(s) = (science_pt + culture_pt) / 10.0 + 0.3 * cities + 0.02 * total_pop
        r_t    = Phi(s_{t+1}) - Phi(s_t)
+     (Any simultaneous action dropped on commit is naturally undone at EndTurn.)
      Episode ends at turn 100 (treated as terminal). Telescopes exactly to
      `Phi(final) - Phi(start)`.
   4. Turn-based discounting & GAE:
@@ -132,7 +133,7 @@ def _atomic_json_write(data: Dict[str, Any], path: Path) -> None:
 
 
 def compute_phi(obs: Dict[str, Any]) -> float:
-    """Exact potential from committed observation globals (`src/obs_tensor.rs:262-298`):
+    """Exact potential from active planning-world `obs["global"]` (`src/obs_tensor.rs:262-298`):
       Phi = (science_pt + culture_pt) / 10.0 + 0.3 * cities + 0.02 * total_pop
     """
     g = obs["global"]
@@ -271,6 +272,7 @@ def _ppo_kl_update(
     bptt_seq_len: int,
     target_kl: Optional[float],
     value_only: bool,
+    heartbeat_cb=None,
 ) -> Dict[str, float]:
     """Turn-discounted GAE + KL-anchored Truncated-BPTT PPO update (or value-only warm-up)."""
     T = len(rollout)
@@ -327,6 +329,8 @@ def _ppo_kl_update(
     nan_detected = False
 
     for _epoch in range(ppo_epochs):
+        if heartbeat_cb is not None:
+            heartbeat_cb(f"rl:opt_ep{_epoch}")
         perm_idx = torch.randperm(len(full_chunks)).tolist() if full_chunks else []
         ordered_groups: List[List[Tuple[int, int]]] = []
         for i in range(0, len(perm_idx), chunks_per_mb):
@@ -1005,6 +1009,8 @@ def _run_rl_finetune(args: argparse.Namespace, log) -> None:
                 hidden = h_next.detach()
                 ref_hidden = ref_h_next.detach()
                 obs_list = new_obs_list
+                if (_step + 1) % 32 == 0:
+                    touch_heartbeat(f"rl:rollout:{_step + 1}/{args.rollout_steps}")
 
             # Bootstrap value for last state
             with torch.no_grad():
@@ -1046,6 +1052,7 @@ def _run_rl_finetune(args: argparse.Namespace, log) -> None:
                 bptt_seq_len=args.bptt_seq_len,
                 target_kl=args.target_kl,
                 value_only=in_warmup,
+                heartbeat_cb=touch_heartbeat,
             )
             t_opt_s = time.perf_counter() - t_opt0
             rollout.clear()
@@ -1243,7 +1250,7 @@ def main():
     parser.add_argument("--lr", type=float, default=5e-5, help="Policy + trunk LR")
     parser.add_argument("--value-lr", type=float, default=3e-4, help="Value head LR")
     parser.add_argument("--weight-decay", type=float, default=1e-4)
-    parser.add_argument("--vf-coef", type=float, default=0.5)
+    parser.add_argument("--vf-coef", type=float, default=0.1)
     parser.add_argument("--ent-coef", type=float, default=0.002)
     parser.add_argument("--beta-start", type=float, default=1.0)
     parser.add_argument("--beta-end", type=float, default=0.2)
