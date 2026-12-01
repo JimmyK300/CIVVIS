@@ -1120,6 +1120,12 @@ impl CivvisEnvCore {
             return Err("environment is already done; call reset()".to_string());
         }
         self.ensure_actions_cached();
+        if self.cached_actions.is_empty() {
+            // Rare edge case: env is not yet marked finished but has 0 legal actions.
+            // Force-close the RL turn cleanly rather than failing with out-of-range.
+            self.force_close_rl_turn();
+            return Ok(self.build_step_outcome());
+        }
         let action = self
             .cached_actions
             .get(action_idx)

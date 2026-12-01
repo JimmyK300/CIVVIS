@@ -178,6 +178,17 @@ class Supervisor:
                 self.log(f"=== FINISHED STAGE: {name} cleanly in {(time.perf_counter()-t_stage_start)/60:.1f}m ===")
                 return True
 
+            if rc == 42 and not stalled:
+                # Distinct memory-recycle exit from pretrain_bc.py: clean restart
+                # without consuming max_restarts and without skipping seeds!
+                skip_seeds_next = 0
+                self.log(
+                    f"MEMORY RECYCLE (rc=42) on {name} — restarting cleanly from {last_ckpt.name} "
+                    f"(no seed skip, max_restarts untouched)"
+                )
+                time.sleep(2.0)
+                continue
+
             restarts += 1
             if restarts > max_restarts:
                 self.log(f"ERROR: Stage {name} exceeded max_restarts={max_restarts} (rc={rc}); continuing to next stage.")
@@ -408,14 +419,14 @@ def main():
             f"Eval2 (~{eta_done.strftime('%H:%M')})"
         )
 
-        # Stage 1: Arm 1 (1.33M) fresh start on moonshot
+        # Stage 1: Arm 1 (1.33M) moonshot (resumes automatically if bc_moonshot_arm1_last.pt exists)
         sup.run_training_stage(
             name=f"ARM1_1.33M_{args.teacher}",
             base_args=[
                 "--expert", args.teacher,
                 "--horizon-turns", "100",
-                "--wave-episodes", "4",
-                "--num-workers", "4",
+                "--wave-episodes", "2",
+                "--num-workers", "2",
                 "--batch-size", "128",
                 "--lr", "1e-3",
                 "--lr-min", "1e-4",
@@ -423,14 +434,15 @@ def main():
                 "--checkpoint-every-minutes", "10",
                 "--eval-every-minutes", "30",
                 "--val-num-seeds", "32",
-                "--eval-batch-envs", "32",
+                "--eval-batch-envs", "16",
+                "--max-priv-mb", "13000",
                 "--start-seed", "500000",
                 "--checkpoint-prefix", f"bc_{args.teacher}_arm1",
                 "--output", str(RL_DIR / "results" / f"bc_{args.teacher}_arm1.json"),
             ],
             last_ckpt=RL_DIR / "checkpoints" / f"bc_{args.teacher}_arm1_last.pt",
             hard_wall_minutes=args.arm1_minutes + 15.0,
-            wave_episodes=4,
+            wave_episodes=2,
             max_restarts=5,
         )
 
@@ -442,12 +454,12 @@ def main():
             eval_args=[
                 "--suite", "test",
                 "--horizon-turns", "100",
-                "--batch-envs", "25",
+                "--batch-envs", "20",
                 "--modes", "sto_guard,det_guard,sto_raw",
                 "--skip-controls",
                 "--output", str(RL_DIR / "results" / f"eval_{args.teacher}_arm1_locked200.json"),
             ],
-            hard_wall_minutes=45.0,
+            hard_wall_minutes=50.0,
         )
 
         # Stage 3: Arm 2 (~4.19x larger, 5.59M params) on disjoint seeds >= 2_000_000
@@ -456,8 +468,8 @@ def main():
             base_args=[
                 "--expert", args.teacher,
                 "--horizon-turns", "100",
-                "--wave-episodes", "4",
-                "--num-workers", "4",
+                "--wave-episodes", "2",
+                "--num-workers", "2",
                 "--batch-size", "96",
                 "--lr", "6e-4",
                 "--lr-min", "6e-5",
@@ -471,14 +483,15 @@ def main():
                 "--checkpoint-every-minutes", "10",
                 "--eval-every-minutes", "30",
                 "--val-num-seeds", "32",
-                "--eval-batch-envs", "32",
+                "--eval-batch-envs", "16",
+                "--max-priv-mb", "13000",
                 "--start-seed", "2000000",
                 "--checkpoint-prefix", f"bc_{args.teacher}_arm2_4x",
                 "--output", str(RL_DIR / "results" / f"bc_{args.teacher}_arm2_4x.json"),
             ],
             last_ckpt=RL_DIR / "checkpoints" / f"bc_{args.teacher}_arm2_4x_last.pt",
             hard_wall_minutes=args.arm2_minutes + 15.0,
-            wave_episodes=4,
+            wave_episodes=2,
             max_restarts=5,
         )
 
@@ -490,7 +503,7 @@ def main():
             eval_args=[
                 "--suite", "test",
                 "--horizon-turns", "100",
-                "--batch-envs", "25",
+                "--batch-envs", "20",
                 "--modes", "sto_guard,det_guard,sto_raw",
                 "--skip-controls",
                 "--output", str(RL_DIR / "results" / f"eval_{args.teacher}_arm2_locked200.json"),

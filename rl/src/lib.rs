@@ -18,7 +18,7 @@ use crate::env::{
 };
 use crate::vec_env::{
     record_expert_episodes_parallel, run_builtin_matches as run_builtin_matches_core,
-    BuiltinMatchResult, CivvisVecEnvCore,
+    BuiltinMatchResult, CivvisVecEnvCore, ExpertRecorderPoolCore,
 };
 
 fn obs_to_pydict<'py>(py: Python<'py>, obs: ObservationData) -> PyResult<Bound<'py, PyDict>> {
@@ -922,10 +922,142 @@ fn record_expert_episodes<'py>(
     Ok(list)
 }
 
+/// Persistent multi-worker Behavior Cloning recorder pool. Reuses OS threads
+/// and `CivvisEnvCore` instances across waves to avoid Windows per-thread heap
+/// retention when streaming thousands of episodes.
+#[pyclass(name = "ExpertRecorderPool")]
+pub struct PyExpertRecorderPool {
+    pool: ExpertRecorderPoolCore,
+}
+
+#[pymethods]
+impl PyExpertRecorderPool {
+    #[new]
+    #[pyo3(signature = (
+        seats,
+        opponent_ai="stock".to_string(),
+        players=2,
+        width=None,
+        height=None,
+        city_states=None,
+        barbarians=true,
+        map_script="pangaea".to_string(),
+        map_topology="flat".to_string(),
+        speed="online".to_string(),
+        turn_structure="simultaneous".to_string(),
+        difficulty="prince".to_string(),
+        max_turns=Some(100),
+        civs=None,
+        randomize_civs=false,
+        max_actions_per_turn=96,
+        start_era=0,
+        tactics_cities=None,
+        tactics_production=None,
+        tactics_gold=None,
+        tactics_turns_per_tech=None,
+        tactics_fog=None,
+        tactics_flag=None,
+        tactics_heal=None,
+        tactics_era=None,
+        tactics_unique_units=None,
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        py: Python<'_>,
+        seats: Vec<usize>,
+        opponent_ai: String,
+        players: usize,
+        width: Option<i32>,
+        height: Option<i32>,
+        city_states: Option<usize>,
+        barbarians: bool,
+        map_script: String,
+        map_topology: String,
+        speed: String,
+        turn_structure: String,
+        difficulty: String,
+        max_turns: Option<u32>,
+        civs: Option<Vec<String>>,
+        randomize_civs: bool,
+        max_actions_per_turn: usize,
+        start_era: usize,
+        tactics_cities: Option<u8>,
+        tactics_production: Option<u32>,
+        tactics_gold: Option<u32>,
+        tactics_turns_per_tech: Option<u32>,
+        tactics_fog: Option<bool>,
+        tactics_flag: Option<bool>,
+        tactics_heal: Option<bool>,
+        tactics_era: Option<String>,
+        tactics_unique_units: Option<bool>,
+    ) -> PyResult<Self> {
+        let mut configs = Vec::with_capacity(seats.len());
+        for rl_seat in seats {
+            configs.push(parse_env_config(
+                players,
+                width,
+                height,
+                city_states,
+                barbarians,
+                map_script.clone(),
+                map_topology.clone(),
+                speed.clone(),
+                turn_structure.clone(),
+                difficulty.clone(),
+                opponent_ai.clone(),
+                rl_seat,
+                max_turns,
+                civs.clone(),
+                randomize_civs,
+                max_actions_per_turn,
+                true,
+                start_era,
+                tactics_cities,
+                tactics_production,
+                tactics_gold,
+                tactics_turns_per_tech,
+                tactics_fog,
+                tactics_flag,
+                tactics_heal,
+                tactics_era.clone(),
+                tactics_unique_units,
+            ));
+        }
+        let pool = py
+            .allow_threads(move || ExpertRecorderPoolCore::new(configs))
+            .map_err(PyRuntimeError::new_err)?;
+        Ok(Self { pool })
+    }
+
+    #[getter]
+    fn num_workers(&self) -> usize {
+        self.pool.num_workers()
+    }
+
+    #[pyo3(signature = (seeds, ai_spec="moonshot".to_string(), max_samples_per_ep=4096))]
+    fn record_wave<'py>(
+        &self,
+        py: Python<'py>,
+        seeds: Vec<u64>,
+        ai_spec: String,
+        max_samples_per_ep: usize,
+    ) -> PyResult<Bound<'py, PyList>> {
+        let episodes = py
+            .allow_threads(move || self.pool.record_wave(seeds, ai_spec, max_samples_per_ep))
+            .map_err(PyRuntimeError::new_err)?;
+        let list = PyList::empty(py);
+        for ep in episodes {
+            list.append(expert_episode_to_pydict(py, ep)?)?;
+        }
+        Ok(list)
+    }
+}
+
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyCivvisEnv>()?;
     m.add_class::<PyCivvisVecEnv>()?;
+    m.add_class::<PyExpertRecorderPool>()?;
     m.add_function(wrap_pyfunction!(activate_mods, m)?)?;
     m.add_function(wrap_pyfunction!(active_mods, m)?)?;
     m.add_function(wrap_pyfunction!(run_builtin_matches, m)?)?;

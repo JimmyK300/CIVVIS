@@ -43,6 +43,7 @@ from civvis_rl import (  # noqa: E402
     PLANES,
     UNIT_FEATURE_DIM,
     EnvConfig,
+    ExpertRecorderPool,
     activate_mods,
 )
 from civvis_rl.model import (  # noqa: E402
@@ -52,9 +53,17 @@ from civvis_rl.model import (  # noqa: E402
     segmented_top1_acc,
 )
 
+EXIT_MEMORY_RECYCLE = 42
 
-def get_rss_mb() -> float:
-    """Return current process resident working set in MiB (Windows 64-bit & POSIX)."""
+
+def get_mem_mb() -> Tuple[float, float]:
+    """Return `(working_set_mb, private_bytes_mb)` for this process."""
+    ws, priv, _peak = get_mem_and_peak_mb()
+    return ws, priv
+
+
+def get_mem_and_peak_mb() -> Tuple[float, float, float]:
+    """Return `(working_set_mb, private_bytes_mb, peak_private_bytes_mb)`."""
     if sys.platform == "win32":
         class PROCESS_MEMORY_COUNTERS(ctypes.Structure):
             _fields_ = [
@@ -84,13 +93,22 @@ def get_rss_mb() -> float:
         pmc.cb = ctypes.sizeof(PROCESS_MEMORY_COUNTERS)
         handle = kernel32.GetCurrentProcess()
         if psapi.GetProcessMemoryInfo(handle, ctypes.byref(pmc), pmc.cb):
-            return pmc.WorkingSetSize / (1024.0 * 1024.0)
-        return 0.0
+            return (
+                pmc.WorkingSetSize / (1024.0 * 1024.0),
+                pmc.PagefileUsage / (1024.0 * 1024.0),
+                pmc.PeakPagefileUsage / (1024.0 * 1024.0),
+            )
+        return 0.0, 0.0, 0.0
     try:
         import resource
-        return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0
+        rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0
+        return rss, rss, rss
     except Exception:
-        return 0.0
+        return 0.0, 0.0, 0.0
+
+
+def get_rss_mb() -> float:
+    return get_mem_mb()[0]
 
 
 def _atomic_torch_save(payload: Dict[str, Any], path: Path) -> None:
@@ -107,57 +125,21 @@ def _atomic_json_write(data: Dict[str, Any], path: Path) -> None:
     os.replace(tmp, path)
 
 
-def _record_wave(
+def _record_wave_from_pool(
+    recorder_pool: ExpertRecorderPool,
     *,
     wave_seeds: List[int],
     expert: str,
-    opponent: str,
-    horizon_turns: int,
-    turn_structure: str,
-    city_states: int,
-    barbarians: bool,
-    num_workers: int,
     max_samples_per_ep: int,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
-    """Record one small seat-balanced wave of fresh expert episodes in Rust."""
+    """Record one small seat-balanced wave using the persistent `ExpertRecorderPool`
+    (zero OS thread creation/destruction per wave -> flat Windows native memory)."""
     t0 = time.perf_counter()
-    n = len(wave_seeds)
-    n0 = n // 2
-    s0 = wave_seeds[:n0]
-    s1 = wave_seeds[n0:]
-
-    def _run_seat(seat: int, seat_seeds: List[int]) -> list:
-        cfg = EnvConfig(
-            players=2,
-            city_states=city_states,
-            barbarians=barbarians,
-            speed="online",
-            turn_structure=turn_structure,
-            difficulty="prince",
-            opponent_ai=opponent,
-            rl_seat=seat,
-            max_turns=horizon_turns,
-            max_actions_per_turn=96,
-            include_action_features=True,
-        )
-        return cfg.record_expert(
-            seeds=seat_seeds,
-            ai_spec=expert,
-            num_workers=max(1, min(num_workers // 2 if (s0 and s1) else num_workers, len(seat_seeds))),
-            max_samples_per_ep=max_samples_per_ep,
-        )
-
-    episodes: List[Dict[str, Any]] = []
-    if s0 and s1:
-        with ThreadPoolExecutor(max_workers=2) as sp:
-            f0 = sp.submit(_run_seat, 0, s0)
-            f1 = sp.submit(_run_seat, 1, s1)
-            episodes.extend(f0.result())
-            episodes.extend(f1.result())
-    elif s0:
-        episodes.extend(_run_seat(0, s0))
-    elif s1:
-        episodes.extend(_run_seat(1, s1))
+    episodes = recorder_pool.record_wave(
+        seeds=wave_seeds,
+        ai_spec=expert,
+        max_samples_per_ep=max_samples_per_ep,
+    )
 
     samples: List[Dict[str, Any]] = []
     matched = 0
@@ -239,24 +221,25 @@ def _train_on_wave_once(
     lr_min: float,
     warmup_steps: int,
     global_step: int,
-) -> Tuple[int, float, float, float, int]:
-    """Single zero-reuse pass over `samples`, shuffling within the wave."""
+) -> Tuple[int, float, float, float, int, List[Dict[str, Any]]]:
+    """Single zero-reuse pass over full `batch_size` chunks; returns `< batch_size`
+    remainder samples so every GPU pass has a strictly fixed batch size (preventing
+    MIOpen from compiling/caching new host solvers for irregular tail shapes)."""
     n = len(samples)
-    if n == 0:
-        return global_step, 0.0, 0.0, 0.0, 0
+    if n < batch_size:
+        return global_step, 0.0, 0.0, 0.0, 0, samples
 
     model.train(True)
     order = rng.permutation(n)
+    n_full = (n // batch_size) * batch_size
     loss_sum = 0.0
     acc_sum = 0.0
     ent_sum = 0.0
     seen = 0
 
-    for start in range(0, n, batch_size):
+    for start in range(0, n_full, batch_size):
         idxs = order[start : start + batch_size]
         bsz = len(idxs)
-        if bsz == 0:
-            continue
 
         lr_now = _compute_lr(
             elapsed_train_s, total_schedule_s, lr_max, lr_min, warmup_steps, global_step
@@ -272,8 +255,12 @@ def _train_on_wave_once(
         ticks = torch.tensor(
             [samples[int(i)]["turn_tick"] for i in idxs], dtype=torch.bool, device=device
         )
+        # Immediately release consumed sample dicts so wave RAM drains continuously
+        for i in idxs:
+            samples[int(i)] = None
 
         batch_gpu = collate_decisions(obs_list, leg_list, device=device)
+        del obs_list, leg_list
         hidden = model.init_hidden(bsz, device)
 
         optimizer.zero_grad(set_to_none=True)
@@ -298,7 +285,8 @@ def _train_on_wave_once(
         seen += bsz
         global_step += 1
 
-    return global_step, loss_sum / seen, acc_sum / seen, ent_sum / seen, seen
+    remainder = [samples[int(i)] for i in order[n_full:]]
+    return global_step, loss_sum / seen, acc_sum / seen, ent_sum / seen, seen, remainder
 
 
 def _run_validation(
@@ -360,8 +348,8 @@ def main():
     parser.add_argument("--turn-structure", type=str, default="simultaneous")
     parser.add_argument("--city-states", type=int, default=2)
     parser.add_argument("--no-barbarians", action="store_true")
-    parser.add_argument("--wave-episodes", type=int, default=4, help="Fresh episodes per streaming wave")
-    parser.add_argument("--num-workers", type=int, default=4, help="Rust threads per wave (split across seats 0 & 1)")
+    parser.add_argument("--wave-episodes", type=int, default=2, help="Fresh episodes per streaming wave (2 = 1 seat-0 + 1 seat-1, low peak commit)")
+    parser.add_argument("--num-workers", type=int, default=2, help="Persistent Rust recorder workers (alternating seats 0 & 1)")
     parser.add_argument("--max-samples-per-ep", type=int, default=4096)
     parser.add_argument("--batch-size", type=int, default=128)
     parser.add_argument("--lr", type=float, default=1e-3)
@@ -384,7 +372,7 @@ def main():
     parser.add_argument("--checkpoint-every-minutes", type=float, default=10.0, help="Save _last.pt every N minutes independent of eval")
     parser.add_argument("--eval-every-minutes", type=float, default=30.0, help="Run validation eval every N minutes")
     parser.add_argument("--val-num-seeds", type=int, default=32, help="Number of VAL_SEEDS (x2 seats = 64 games)")
-    parser.add_argument("--eval-batch-envs", type=int, default=32)
+    parser.add_argument("--eval-batch-envs", type=int, default=16)
     parser.add_argument("--start-seed", type=int, default=300_000)
     parser.add_argument("--skip-seeds", type=int, default=0, help="Advance next_seed by K on resume to skip a stalled wave")
     parser.add_argument("--seed", type=int, default=42)
@@ -395,6 +383,8 @@ def main():
     parser.add_argument("--output", type=str, default="results/bc_moonshot_arm1.json")
     parser.add_argument("--log-file", type=str, default=None, help="Append plain UTF-8 log lines directly")
     parser.add_argument("--heartbeat-file", type=str, default=None, help="JSON heartbeat file updated every wave/eval chunk")
+    parser.add_argument("--max-rss-mb", type=float, default=0.0, help="Optional Working-Set guard (0=disabled, use --max-priv-mb)")
+    parser.add_argument("--max-priv-mb", type=float, default=13000.0, help="Hard Private-Bytes guard (MB): save _last.pt and exit(42) for clean supervisor recycle")
     parser.add_argument("--inject-stall-wave", type=int, default=-1, help="Testing hook: hang forever after wave N without updating heartbeat")
     parser.add_argument("--skip-final-eval", action="store_true")
     args = parser.parse_args()
@@ -614,21 +604,32 @@ def main():
     waves_done = 0
     recent_losses: List[float] = []
     recent_accs: List[float] = []
-    last_log_t = t_run_start
+    carry_samples: List[Dict[str, Any]] = []
+    exit_code = 0
 
+    # Persistent multi-worker Rust recorder pool (zero thread creation per wave!)
+    n_rec_workers = max(2, args.num_workers)
+    rec_seats = [i % 2 for i in range(n_rec_workers)]
+    recorder_pool = ExpertRecorderPool(
+        seats=rec_seats,
+        opponent_ai=args.opponent,
+        players=2,
+        city_states=args.city_states,
+        barbarians=barbarians,
+        speed="online",
+        turn_structure=args.turn_structure,
+        difficulty="prince",
+        max_turns=args.horizon_turns,
+        max_actions_per_turn=96,
+    )
     pool = ThreadPoolExecutor(max_workers=1)
 
     def _submit_wave(seeds_for_wave: List[int]):
         return pool.submit(
-            _record_wave,
+            _record_wave_from_pool,
+            recorder_pool,
             wave_seeds=seeds_for_wave,
             expert=args.expert,
-            opponent=args.opponent,
-            horizon_turns=args.horizon_turns,
-            turn_structure=args.turn_structure,
-            city_states=args.city_states,
-            barbarians=barbarians,
-            num_workers=args.num_workers,
             max_samples_per_ep=args.max_samples_per_ep,
         )
 
@@ -653,7 +654,10 @@ def main():
                 )
 
             wall_now = time.perf_counter() - t_run_start
-            if wall_now < max_wall_s:
+            # Do NOT prefetch another wave if validation or time-cap is about to fire,
+            # so zero prefetched sample buffers sit in RAM during validation!
+            eval_imminent = (wall_now + 20.0 >= next_eval_at)
+            if wall_now < max_wall_s and not eval_imminent:
                 nxt_seeds = [next_seed + i for i in range(args.wave_episodes)]
                 next_seed += args.wave_episodes
                 pending_future = _submit_wave(nxt_seeds)
@@ -662,8 +666,12 @@ def main():
                 pending_future = None
                 pending_seeds = []
 
+            if carry_samples:
+                samples = carry_samples + samples
+                carry_samples = []
+
             t_tr0 = time.perf_counter()
-            total_steps, w_loss, w_acc, w_ent, seen = _train_on_wave_once(
+            total_steps, w_loss, w_acc, w_ent, seen, carry_samples = _train_on_wave_once(
                 model=model,
                 samples=samples,
                 batch_size=args.batch_size,
@@ -685,7 +693,7 @@ def main():
 
             del samples
             waves_done += 1
-            if waves_done % 10 == 0:
+            if waves_done % 5 == 0:
                 gc.collect()
 
             total_episodes += wstats["n_episodes"]
@@ -710,32 +718,44 @@ def main():
 
             now = time.perf_counter()
             wall_elapsed = now - t_run_start
-            if waves_done == 1 or (now - last_log_t) >= 60.0:
-                last_log_t = now
-                rss = get_rss_mb()
-                lr_now = optimizer.param_groups[0]["lr"]
-                sps = seen / max(tr_s, 1e-6)
-                entry = {
-                    "wall_min": round(wall_elapsed / 60.0, 2),
-                    "episodes": total_episodes,
-                    "abandoned": total_abandoned,
-                    "samples": total_samples,
-                    "steps": total_steps,
-                    "wave_samples": seen,
-                    "loss": round(float(np.mean(recent_losses)), 4) if recent_losses else 0.0,
-                    "acc": round(float(np.mean(recent_accs)), 4) if recent_accs else 0.0,
-                    "lr": round(lr_now, 6),
-                    "sps": round(sps, 1),
-                    "wait_s": round(wait_s, 2),
-                    "rss_mb": round(rss, 1),
-                }
-                wave_log.append(entry)
+            rss, priv = get_mem_mb()
+            lr_now = optimizer.param_groups[0]["lr"]
+            sps = seen / max(tr_s, 1e-6)
+            entry = {
+                "wall_min": round(wall_elapsed / 60.0, 2),
+                "wave": waves_done,
+                "episodes": total_episodes,
+                "abandoned": total_abandoned,
+                "samples": total_samples,
+                "steps": total_steps,
+                "wave_samples": seen,
+                "loss": round(float(np.mean(recent_losses)), 4) if recent_losses else 0.0,
+                "acc": round(float(np.mean(recent_accs)), 4) if recent_accs else 0.0,
+                "lr": round(lr_now, 6),
+                "sps": round(sps, 1),
+                "wait_s": round(wait_s, 2),
+                "rss_mb": round(rss, 1),
+                "priv_mb": round(priv, 1),
+            }
+            wave_log.append(entry)
+            log(
+                f"[t={wall_elapsed/60:5.1f}m w={waves_done:4d}] eps={total_episodes:5d} (abn={total_abandoned}) "
+                f"samples={total_samples:8,d} steps={total_steps:6,d} | "
+                f"loss={entry['loss']:.3f} acc={entry['acc']*100:4.1f}% lr={lr_now:.2e} | "
+                f"{sps:5.0f} samp/s wait={wait_s:.1f}s | rss={rss:5.0f}MB priv={priv:5.0f}MB"
+            )
+
+            # Hard memory safety guard: recycle cleanly before risking OOM!
+            if (args.max_rss_mb > 0 and rss > args.max_rss_mb) or (
+                args.max_priv_mb > 0 and priv > args.max_priv_mb
+            ):
                 log(
-                    f"[t={wall_elapsed/60:5.1f}m] eps={total_episodes:5d} (abn={total_abandoned}) "
-                    f"samples={total_samples:8,d} steps={total_steps:6,d} | "
-                    f"loss={entry['loss']:.3f} acc={entry['acc']*100:4.1f}% lr={lr_now:.2e} | "
-                    f"{sps:5.0f} samp/s wait={wait_s:.1f}s | rss={rss:5.0f}MB"
+                    f"MEMORY CEILING REACHED (rss={rss:.0f}MB > {args.max_rss_mb:.0f}MB or "
+                    f"priv={priv:.0f}MB > {args.max_priv_mb:.0f}MB) — saving {last_ckpt_path.name} "
+                    f"and exiting with code {EXIT_MEMORY_RECYCLE} for clean supervisor recycle!"
                 )
+                exit_code = EXIT_MEMORY_RECYCLE
+                break
 
             # Independent 10-minute durable checkpoint save
             if wall_elapsed >= next_ckpt_at:
@@ -756,8 +776,19 @@ def main():
             )
 
             if do_eval or need_final_eval:
+                # Reap any in-flight prefetch wave? None should be running because of eval_imminent,
+                # and if one was already queued, wait + discard before validation to keep peak commit low.
+                if pending_future is not None:
+                    _s_drop, _ = pending_future.result()
+                    del _s_drop
+                    pending_future = None
+                    pending_seeds = []
+                gc.collect()
+                if device.type == "cuda":
+                    torch.cuda.empty_cache()
+
                 _atomic_torch_save(_build_ckpt(prior_train_s + train_s_this_run), last_ckpt_path)
-                log(f"  --- Validation on {len(val_seeds)*2} games (seeds 1001..{1000+len(val_seeds)}) ---")
+                log(f"  --- Validation on {len(val_seeds)*2} games (seeds 1001..{1000+len(val_seeds)}, batch_envs={args.eval_batch_envs}) ---")
                 ev_sto, ev_det = _run_validation(
                     model=model,
                     device=device,
@@ -770,7 +801,7 @@ def main():
                     eval_seed=777,
                     heartbeat_cb=lambda ph: touch_heartbeat(ph),
                 )
-                rss = get_rss_mb()
+                rss, priv = get_mem_mb()
                 val_entry = {
                     "wall_min": round((time.perf_counter() - t_run_start) / 60.0, 2),
                     "train_min": round((prior_train_s + train_s_this_run) / 60.0, 2),
@@ -779,6 +810,7 @@ def main():
                     "samples": total_samples,
                     "steps": total_steps,
                     "rss_mb": round(rss, 1),
+                    "priv_mb": round(priv, 1),
                     "sto_guard": ev_sto,
                     "det_guard": ev_det,
                 }
@@ -789,7 +821,7 @@ def main():
                     f"sim50={ev_sto['sim_yield_t50']:5.1f}±{ev_sto['sim_yield_t50_ci95']:3.1f} (sci={ev_sto['science_t50']:4.1f}) "
                     f"sim100={ev_sto['sim_yield_t100']:6.1f}±{ev_sto['sim_yield_t100_ci95']:4.1f} (sci={ev_sto['science_t100']:5.1f}) | "
                     f"score={ev_sto['mean_rl_score']:5.1f}±{ev_sto['rl_score_ci95']:3.1f} win={ev_sto['win_rate']*100:4.1f}% | "
-                    f"set50={ev_sto['settlers_built_t50']:.2f} c50={ev_sto['cities_t50']:.2f} c100={ev_sto['cities_t100']:.2f} | rss={rss:.0f}MB"
+                    f"set50={ev_sto['settlers_built_t50']:.2f} c50={ev_sto['cities_t50']:.2f} c100={ev_sto['cities_t100']:.2f} | rss={rss:.0f}MB priv={priv:.0f}MB"
                 )
                 log(
                     f"  >>> [VAL DET+Guard | eps={total_episodes} samp={total_samples:,}] "
@@ -816,8 +848,20 @@ def main():
                 next_ckpt_at = max(next_ckpt_at, last_eval_wall_s + ckpt_every_s)
                 touch_heartbeat("post_val")
 
-            if time_up or pending_future is None:
+                # Re-arm next wave if time still remains after validation!
+                if (time.perf_counter() - t_run_start) < max_wall_s and pending_future is None:
+                    nxt_seeds = [next_seed + i for i in range(args.wave_episodes)]
+                    next_seed += args.wave_episodes
+                    pending_future = _submit_wave(nxt_seeds)
+                    pending_seeds = nxt_seeds
+
+            if time_up:
                 break
+            if pending_future is None:
+                nxt_seeds = [next_seed + i for i in range(args.wave_episodes)]
+                next_seed += args.wave_episodes
+                pending_future = _submit_wave(nxt_seeds)
+                pending_seeds = nxt_seeds
     finally:
         if pending_future is not None:
             try:
@@ -826,18 +870,22 @@ def main():
             except Exception:
                 pass
         pool.shutdown(wait=True)
+        del recorder_pool
 
     wall_total = time.perf_counter() - t_run_start
     _atomic_torch_save(_build_ckpt(prior_train_s + train_s_this_run), last_ckpt_path)
     _save_report(wall_total, prior_train_s + train_s_this_run)
-    touch_heartbeat("done")
+    touch_heartbeat("done" if exit_code == 0 else "memory_recycle")
+    rss_f, priv_f, peak_priv_f = get_mem_and_peak_mb()
     log(
-        f"Finished streaming BC in {wall_total/60:.2f}m | eps={total_episodes} (abn={total_abandoned}) | "
+        f"Finished streaming BC (rc={exit_code}) in {wall_total/60:.2f}m | eps={total_episodes} (abn={total_abandoned}) | "
         f"samples={total_samples:,} | best_val_{metric_key}={best_val_metric:.2f} | "
-        f"final_rss={get_rss_mb():.0f}MB | saved {last_ckpt_path}"
+        f"final_rss={rss_f:.0f}MB final_priv={priv_f:.0f}MB peak_priv={peak_priv_f:.0f}MB | saved {last_ckpt_path}"
     )
     if log_fp is not None:
         log_fp.close()
+    if exit_code != 0:
+        sys.exit(exit_code)
 
 
 if __name__ == "__main__":

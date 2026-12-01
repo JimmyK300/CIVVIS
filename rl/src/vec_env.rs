@@ -627,3 +627,124 @@ pub fn record_expert_episodes_parallel(
     indexed.sort_by_key(|(i, _)| *i);
     Ok(indexed.into_iter().map(|(_, ep)| ep).collect())
 }
+
+enum RecorderCmd {
+    Record {
+        seed: u64,
+        ai_spec: String,
+        max_samples: usize,
+        reply: mpsc::Sender<Result<ExpertEpisode, String>>,
+    },
+    Shutdown,
+}
+
+/// Persistent pool of 32 MiB-stack worker threads for zero-leak streaming
+/// Behavior Cloning recording. Reuses both the OS threads and each worker's
+/// `CivvisEnvCore` across waves so Windows heap / thread-local memory stays flat.
+pub struct ExpertRecorderPoolCore {
+    workers: Vec<WorkerHandleRec>,
+}
+
+struct WorkerHandleRec {
+    tx: mpsc::Sender<RecorderCmd>,
+    join: Option<JoinHandle<()>>,
+}
+
+impl ExpertRecorderPoolCore {
+    pub fn new(configs: Vec<EnvConfig>) -> Result<Self, String> {
+        if configs.is_empty() {
+            return Err("ExpertRecorderPool requires at least 1 config".to_string());
+        }
+        let mut workers = Vec::with_capacity(configs.len());
+        for (idx, cfg) in configs.into_iter().enumerate() {
+            let (tx, rx) = mpsc::channel::<RecorderCmd>();
+            let join = thread::Builder::new()
+                .name(format!("civvis-rec-pool-{idx}"))
+                .stack_size(WORKER_STACK_BYTES)
+                .spawn(move || {
+                    let mut env_opt: Option<CivvisEnvCore> = None;
+                    while let Ok(cmd) = rx.recv() {
+                        match cmd {
+                            RecorderCmd::Record {
+                                seed,
+                                ai_spec,
+                                max_samples,
+                                reply,
+                            } => {
+                                let res = (|| {
+                                    let env = match env_opt.as_mut() {
+                                        Some(e) => e,
+                                        None => {
+                                            let created = CivvisEnvCore::new(cfg.clone(), seed)?;
+                                            env_opt.insert(created)
+                                        }
+                                    };
+                                    env.record_expert_episode(&ai_spec, seed, max_samples)
+                                })();
+                                let _ = reply.send(res);
+                            }
+                            RecorderCmd::Shutdown => break,
+                        }
+                    }
+                })
+                .map_err(|e| format!("failed to spawn recorder worker {idx}: {e}"))?;
+            workers.push(WorkerHandleRec {
+                tx,
+                join: Some(join),
+            });
+        }
+        Ok(Self { workers })
+    }
+
+    pub fn num_workers(&self) -> usize {
+        self.workers.len()
+    }
+
+    /// Record one wave of `seeds` distributed round-robin across persistent workers
+    /// (preserving input seed order).
+    pub fn record_wave(
+        &self,
+        seeds: Vec<u64>,
+        ai_spec: String,
+        max_samples_per_ep: usize,
+    ) -> Result<Vec<ExpertEpisode>, String> {
+        if seeds.is_empty() {
+            return Ok(Vec::new());
+        }
+        let n_w = self.workers.len();
+        let mut rxs = Vec::with_capacity(seeds.len());
+        for (i, seed) in seeds.into_iter().enumerate() {
+            let w = &self.workers[i % n_w];
+            let (tx, rx) = mpsc::channel();
+            w.tx.send(RecorderCmd::Record {
+                seed,
+                ai_spec: ai_spec.clone(),
+                max_samples: max_samples_per_ep,
+                reply: tx,
+            })
+            .map_err(|_| "recorder worker channel closed".to_string())?;
+            rxs.push(rx);
+        }
+        let mut out = Vec::with_capacity(rxs.len());
+        for rx in rxs {
+            let ep = rx
+                .recv()
+                .map_err(|_| "recorder worker terminated unexpectedly".to_string())??;
+            out.push(ep);
+        }
+        Ok(out)
+    }
+}
+
+impl Drop for ExpertRecorderPoolCore {
+    fn drop(&mut self) {
+        for w in &self.workers {
+            let _ = w.tx.send(RecorderCmd::Shutdown);
+        }
+        for w in &mut self.workers {
+            if let Some(j) = w.join.take() {
+                let _ = j.join();
+            }
+        }
+    }
+}

@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+import gc
 import json
 import math
 from pathlib import Path
@@ -115,16 +116,23 @@ def _eval_scripted(
             max_actions_per_turn=max_actions_per_turn,
             include_action_features=False,
         )
-        for chunk_start in range(0, len(seeds), batch_envs):
-            chunk_seeds = seeds[chunk_start : chunk_start + batch_envs]
-            k = len(chunk_seeds)
-            vec = cfg.make_vec_env(num_envs=k, seeds=chunk_seeds)
+        pool_k = min(batch_envs, len(seeds))
+        vec = None
+        for chunk_start in range(0, len(seeds), pool_k):
+            chunk_seeds = seeds[chunk_start : chunk_start + pool_k]
+            real_k = len(chunk_seeds)
+            padded_seeds = chunk_seeds + [chunk_seeds[-1]] * (pool_k - real_k)
+            if vec is None:
+                vec = cfg.make_vec_env(num_envs=pool_k, seeds=padded_seeds)
+            else:
+                vec.reset_all(padded_seeds)
+            k = pool_k
             guard = TurnCycleGuard(k) if use_cycle_guard else None
             policies = [
                 policy_factory(eval_seed * 100_003 + rl_seat * 10_007 + s)
-                for s in chunk_seeds
+                for s in padded_seeds
             ]
-            done = [False] * k
+            done = [i >= real_k for i in range(k)]
             last_info: List[Dict[str, Any]] = [{} for _ in range(k)]
             last_obs = vec.observe_all()
             obs_list = last_obs
@@ -164,7 +172,7 @@ def _eval_scripted(
 
                 if all(done):
                     break
-                stepped = vec.step_or_reset_all(acts, chunk_seeds)
+                stepped = vec.step_or_reset_all(acts, padded_seeds)
                 new_obs = []
                 for i, (obs, _r, term, trunc, info) in enumerate(stepped):
                     new_obs.append(obs)
@@ -204,6 +212,8 @@ def _eval_scripted(
                         "civics": int(round(float(g[4]) * 61.0)),
                     }
                 )
+        del vec
+        gc.collect()
 
     return _summarize(name, records, kind_counts, turns_total, turns_capped, time.perf_counter() - t0)
 
@@ -246,21 +256,28 @@ def _eval_neural(
             max_actions_per_turn=max_actions_per_turn,
             include_action_features=True,
         )
-        for chunk_start in range(0, len(seeds), batch_envs):
+        pool_k = min(batch_envs, len(seeds))
+        vec = None
+        for chunk_start in range(0, len(seeds), pool_k):
             if heartbeat_cb is not None:
                 heartbeat_cb(f"eval:{name}:seat{rl_seat}:chunk{chunk_start}")
-            chunk_seeds = seeds[chunk_start : chunk_start + batch_envs]
-            k = len(chunk_seeds)
-            vec = cfg.make_vec_env(num_envs=k, seeds=chunk_seeds)
+            chunk_seeds = seeds[chunk_start : chunk_start + pool_k]
+            real_k = len(chunk_seeds)
+            padded_seeds = chunk_seeds + [chunk_seeds[-1]] * (pool_k - real_k)
+            if vec is None:
+                vec = cfg.make_vec_env(num_envs=pool_k, seeds=padded_seeds)
+            else:
+                vec.reset_all(padded_seeds)
+            k = pool_k
             guard = TurnCycleGuard(k) if use_cycle_guard else None
             # Deterministic per-game CPU RNGs for reproducible stochastic sampling
             rngs = [
                 np.random.default_rng(eval_seed * 100_003 + rl_seat * 10_007 + s)
-                for s in chunk_seeds
+                for s in padded_seeds
             ]
             hidden = model.init_hidden(k, device)
             last_turns = [-1] * k
-            done = [False] * k
+            done = [i >= real_k for i in range(k)]
             last_info: List[Dict[str, Any]] = [{} for _ in range(k)]
             last_obs = vec.observe_all()
             obs_list = last_obs
@@ -322,7 +339,7 @@ def _eval_neural(
 
                 if all(done):
                     break
-                stepped = vec.step_or_reset_all(acts, chunk_seeds)
+                stepped = vec.step_or_reset_all(acts, padded_seeds)
                 new_obs = []
                 for i, (obs, _r, term, trunc, info) in enumerate(stepped):
                     new_obs.append(obs)
@@ -362,6 +379,8 @@ def _eval_neural(
                         "civics": int(round(float(g[4]) * 61.0)),
                     }
                 )
+        del vec
+        gc.collect()
 
     return _summarize(name, records, kind_counts, turns_total, turns_capped, time.perf_counter() - t0)
 
