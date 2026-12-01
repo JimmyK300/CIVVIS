@@ -112,18 +112,29 @@ def get_rss_mb() -> float:
     return get_mem_mb()[0]
 
 
+def _replace_with_retry(src: Path, dst: Path, retries: int = 5, delay_s: float = 0.05) -> None:
+    for attempt in range(retries):
+        try:
+            os.replace(src, dst)
+            return
+        except OSError:
+            if attempt + 1 >= retries:
+                raise
+            time.sleep(delay_s)
+
+
 def _atomic_torch_save(payload: Dict[str, Any], path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     torch.save(payload, tmp)
-    os.replace(tmp, path)
+    _replace_with_retry(tmp, path)
 
 
 def _atomic_json_write(data: Dict[str, Any], path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
-    os.replace(tmp, path)
+    _replace_with_retry(tmp, path)
 
 
 def _record_wave_from_pool(
@@ -531,23 +542,35 @@ def _run_streaming_bc(args: argparse.Namespace, log) -> None:
         if not args.heartbeat_file:
             return
         p = Path(args.heartbeat_file)
-        p.parent.mkdir(parents=True, exist_ok=True)
-        payload = {
-            "ts": time.time(),
-            "pid": os.getpid(),
-            "phase": phase,
-            "prefix": args.checkpoint_prefix,
-            "next_seed": next_seed,
-            "active_seeds": active_seeds or [],
-            "episodes": total_episodes,
-            "abandoned": total_abandoned,
-            "samples": total_samples,
-            "steps": total_steps,
-            "rss_mb": round(get_rss_mb(), 1),
-        }
-        tmp = p.with_suffix(p.suffix + ".tmp")
-        tmp.write_text(json.dumps(payload), encoding="utf-8")
-        os.replace(tmp, p)
+        tmp = p.with_name(f"{p.name}.{os.getpid()}.tmp")
+        try:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            payload = {
+                "ts": time.time(),
+                "pid": os.getpid(),
+                "phase": phase,
+                "prefix": args.checkpoint_prefix,
+                "next_seed": next_seed,
+                "active_seeds": active_seeds or [],
+                "episodes": total_episodes,
+                "abandoned": total_abandoned,
+                "samples": total_samples,
+                "steps": total_steps,
+                "rss_mb": round(get_rss_mb(), 1),
+            }
+            tmp.write_text(json.dumps(payload), encoding="utf-8")
+            for _attempt in range(5):
+                try:
+                    os.replace(tmp, p)
+                    return
+                except OSError:
+                    time.sleep(0.05)
+        except OSError:
+            pass
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
 
     touch_heartbeat("init")
     log(

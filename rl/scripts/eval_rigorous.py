@@ -573,10 +573,22 @@ def main():
         if not args.heartbeat_file:
             return
         p = Path(args.heartbeat_file)
-        p.parent.mkdir(parents=True, exist_ok=True)
-        tmp = p.with_suffix(p.suffix + ".tmp")
-        tmp.write_text(json.dumps({"ts": time.time(), "phase": phase}), encoding="utf-8")
-        tmp.replace(p)
+        tmp = p.with_name(f"{p.name}.{os.getpid()}.tmp")
+        try:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            tmp.write_text(json.dumps({"ts": time.time(), "pid": os.getpid(), "phase": phase}), encoding="utf-8")
+            for _attempt in range(5):
+                try:
+                    os.replace(tmp, p)
+                    return
+                except OSError:
+                    time.sleep(0.05)
+        except OSError:
+            pass
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
 
     try:
         _run_eval_main(args, log, touch_hb)

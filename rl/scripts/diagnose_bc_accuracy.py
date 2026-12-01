@@ -683,9 +683,16 @@ def main():
                 log=log,
             )
             out_path = out_dir / f"diag_{p.stem}.json"
-            tmp = out_path.with_suffix(".json.tmp")
+            tmp = out_path.with_name(f"{out_path.name}.{os.getpid()}.tmp")
             tmp.write_text(json.dumps(rep, indent=2), encoding="utf-8")
-            os.replace(tmp, out_path)
+            for _attempt in range(5):
+                try:
+                    os.replace(tmp, out_path)
+                    break
+                except OSError:
+                    if _attempt + 1 >= 5:
+                        raise
+                    time.sleep(0.05)
             log(f"[DIAG] Saved {out_path}")
     except Exception:
         log(f"FATAL UNCAUGHT EXCEPTION in diagnose_bc_accuracy.py (pid={os.getpid()}):\n{traceback.format_exc()}")

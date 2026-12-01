@@ -118,18 +118,29 @@ def get_mem_mb() -> Tuple[float, float]:
     return ws, priv
 
 
+def _replace_with_retry(src: Path, dst: Path, retries: int = 5, delay_s: float = 0.05) -> None:
+    for attempt in range(retries):
+        try:
+            os.replace(src, dst)
+            return
+        except OSError:
+            if attempt + 1 >= retries:
+                raise
+            time.sleep(delay_s)
+
+
 def _atomic_torch_save(payload: Dict[str, Any], path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     torch.save(payload, tmp)
-    os.replace(tmp, path)
+    _replace_with_retry(tmp, path)
 
 
 def _atomic_json_write(data: Dict[str, Any], path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
-    os.replace(tmp, path)
+    _replace_with_retry(tmp, path)
 
 
 def compute_phi(obs: Dict[str, Any]) -> float:
@@ -638,23 +649,35 @@ def _run_rl_finetune(args: argparse.Namespace, log) -> None:
         if not args.heartbeat_file:
             return
         p = Path(args.heartbeat_file)
-        p.parent.mkdir(parents=True, exist_ok=True)
-        rss_h, priv_h = get_mem_mb()
-        payload = {
-            "ts": time.time(),
-            "pid": os.getpid(),
-            "phase": phase,
-            "prefix": args.checkpoint_prefix,
-            "next_seed": next_seed,
-            "updates": total_updates,
-            "decisions": total_decisions,
-            "episodes": total_episodes,
-            "rss_mb": round(rss_h, 1),
-            "priv_mb": round(priv_h, 1),
-        }
-        tmp = p.with_suffix(p.suffix + ".tmp")
-        tmp.write_text(json.dumps(payload), encoding="utf-8")
-        os.replace(tmp, p)
+        tmp = p.with_name(f"{p.name}.{os.getpid()}.tmp")
+        try:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            rss_h, priv_h = get_mem_mb()
+            payload = {
+                "ts": time.time(),
+                "pid": os.getpid(),
+                "phase": phase,
+                "prefix": args.checkpoint_prefix,
+                "next_seed": next_seed,
+                "updates": total_updates,
+                "decisions": total_decisions,
+                "episodes": total_episodes,
+                "rss_mb": round(rss_h, 1),
+                "priv_mb": round(priv_h, 1),
+            }
+            tmp.write_text(json.dumps(payload), encoding="utf-8")
+            for _attempt in range(5):
+                try:
+                    os.replace(tmp, p)
+                    return
+                except OSError:
+                    time.sleep(0.05)
+        except OSError:
+            pass
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
 
     touch_heartbeat("rl:init")
     rss0, priv0 = get_mem_mb()
