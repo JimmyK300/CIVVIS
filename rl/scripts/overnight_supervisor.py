@@ -403,6 +403,7 @@ def main():
     parser.add_argument("--teacher", type=str, default="moonshot")
     parser.add_argument("--run-tag", type=str, default="", help="Optional tag inserted in checkpoint/result prefixes, e.g. 'v2'")
     parser.add_argument("--arm1-minutes", type=float, default=240.0)
+    parser.add_argument("--skip-arm1", action="store_true", help="Skip Stage 1 (Arm 1 training) and begin directly at Eval1 using existing Arm 1 checkpoint")
     parser.add_argument("--arm1-lr-minutes", type=float, default=None, help="Total wall-clock LR schedule duration for Arm 1 (defaults to --arm1-minutes)")
     parser.add_argument("--arm2-minutes", type=float, default=180.0)
     parser.add_argument("--arm2-mode", choices=["bc4x", "rl"], default="bc4x", help="Arm 2 stage mode: 'bc4x' (default 4x BC) or 'rl' (KL-anchored PPO fine-tune from Arm 1 best)")
@@ -562,45 +563,52 @@ def main():
         )
 
         now = datetime.now()
-        eta_arm1 = now + timedelta(minutes=args.arm1_minutes)
-        eta_eval1 = eta_arm1 + timedelta(minutes=25)
+        arm1_eff_min = 0.0 if args.skip_arm1 else max(0.0, args.arm1_minutes)
+        eta_arm1 = now + timedelta(minutes=arm1_eff_min)
+        eta_eval1 = eta_arm1 + timedelta(minutes=36)
         eta_arm2 = eta_eval1 + timedelta(minutes=args.arm2_minutes)
-        eta_done = eta_arm2 + timedelta(minutes=30)
+        eta_done = eta_arm2 + timedelta(minutes=36)
         arm2_label = "RL" if args.arm2_mode == "rl" else "Arm2"
         sup.log(
-            f"Overnight Schedule | mode={args.arm2_mode} | prefix1={arm1_prefix} prefix2={arm2_prefix} | "
-            f"Arm1={args.arm1_minutes:.0f}m (~{eta_arm1.strftime('%H:%M')}) -> "
+            f"Overnight Schedule | mode={args.arm2_mode} | skip_arm1={args.skip_arm1} | prefix1={arm1_prefix} prefix2={arm2_prefix} | "
+            f"Arm1={arm1_eff_min:.0f}m (~{eta_arm1.strftime('%H:%M')}) -> "
             f"Eval1 (~{eta_eval1.strftime('%H:%M')}) -> {arm2_label}={args.arm2_minutes:.0f}m (~{eta_arm2.strftime('%H:%M')}) -> "
             f"Eval2 (~{eta_done.strftime('%H:%M')})"
         )
 
         # Stage 1: Arm 1 (1.86M with choice embeddings)
-        arm1_lr_min = args.arm1_lr_minutes if args.arm1_lr_minutes is not None else args.arm1_minutes
-        sup.run_training_stage(
-            name=f"ARM1{tag.upper()}_{args.teacher}",
-            base_args=[
-                "--expert", args.teacher,
-                "--horizon-turns", "100",
-                "--wave-episodes", "4",
-                "--num-workers", "4",
-                "--batch-size", "128",
-                "--lr", "1e-3",
-                "--lr-min", "1e-4",
-                "--lr-schedule-minutes", str(arm1_lr_min),
-                "--checkpoint-every-minutes", "10",
-                "--eval-every-minutes", "30",
-                "--val-num-seeds", "32",
-                "--eval-batch-envs", "16",
-                "--max-priv-mb", "13000",
-                "--start-seed", "500000",
-                "--checkpoint-prefix", arm1_prefix,
-                "--output", str(RL_DIR / "results" / f"{arm1_prefix}.json"),
-            ],
-            last_ckpt=RL_DIR / "checkpoints" / f"{arm1_prefix}_last.pt",
-            hard_wall_minutes=args.arm1_minutes + 15.0,
-            wave_episodes=4,
-            max_restarts=30,
-        )
+        if args.skip_arm1 or args.arm1_minutes <= 0:
+            sup.log(
+                f"Skipping Stage 1 (ARM1{tag.upper()}_{args.teacher}) per --skip-arm1; "
+                f"proceeding directly to Eval1 on {arm1_prefix}_best.pt."
+            )
+        else:
+            arm1_lr_min = args.arm1_lr_minutes if args.arm1_lr_minutes is not None else args.arm1_minutes
+            sup.run_training_stage(
+                name=f"ARM1{tag.upper()}_{args.teacher}",
+                base_args=[
+                    "--expert", args.teacher,
+                    "--horizon-turns", "100",
+                    "--wave-episodes", "4",
+                    "--num-workers", "4",
+                    "--batch-size", "128",
+                    "--lr", "1e-3",
+                    "--lr-min", "1e-4",
+                    "--lr-schedule-minutes", str(arm1_lr_min),
+                    "--checkpoint-every-minutes", "10",
+                    "--eval-every-minutes", "30",
+                    "--val-num-seeds", "32",
+                    "--eval-batch-envs", "16",
+                    "--max-priv-mb", "13000",
+                    "--start-seed", "500000",
+                    "--checkpoint-prefix", arm1_prefix,
+                    "--output", str(RL_DIR / "results" / f"{arm1_prefix}.json"),
+                ],
+                last_ckpt=RL_DIR / "checkpoints" / f"{arm1_prefix}_last.pt",
+                hard_wall_minutes=args.arm1_minutes + 15.0,
+                wave_episodes=4,
+                max_restarts=30,
+            )
 
         # Stage 2: Arm 1 locked 200-game test eval (2001..2100 x 2 seats)
         sup.run_eval_stage(
