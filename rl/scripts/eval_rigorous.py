@@ -223,6 +223,7 @@ def _eval_neural(
     use_cycle_guard: bool,
     batch_envs: int,
     eval_seed: int,
+    heartbeat_cb=None,
 ) -> Dict[str, Any]:
     t0 = time.perf_counter()
     model.eval()
@@ -246,6 +247,8 @@ def _eval_neural(
             include_action_features=True,
         )
         for chunk_start in range(0, len(seeds), batch_envs):
+            if heartbeat_cb is not None:
+                heartbeat_cb(f"eval:{name}:seat{rl_seat}:chunk{chunk_start}")
             chunk_seeds = seeds[chunk_start : chunk_start + batch_envs]
             k = len(chunk_seeds)
             vec = cfg.make_vec_env(num_envs=k, seeds=chunk_seeds)
@@ -493,14 +496,13 @@ def trace_single_game_opening(
     return trace
 
 
-def _print_row(r: Dict[str, Any]) -> None:
-    ka = r["per_game_key_actions"]
-    print(
+def _print_row(r: Dict[str, Any], log_fn=print) -> None:
+    log_fn(
         f"  {r['name']:34s} | win={r['win_rate']*100:5.1f}% "
         f"[{r['win_rate_ci95'][0]*100:4.1f},{r['win_rate_ci95'][1]*100:4.1f}] | "
         f"score={r['mean_rl_score']:6.1f}±{r['rl_score_ci95']:4.1f} vs {r['mean_rival_score']:5.1f} | "
-        f"sim50={r['sim_yield_t50']:5.1f}±{r['sim_yield_t50_ci95']:3.1f} "
-        f"sim100={r['sim_yield_t100']:6.1f}±{r['sim_yield_t100_ci95']:4.1f} | "
+        f"sim50={r['sim_yield_t50']:5.1f}±{r['sim_yield_t50_ci95']:3.1f} (sci={r['science_t50']:4.1f}) "
+        f"sim100={r['sim_yield_t100']:6.1f}±{r['sim_yield_t100_ci95']:4.1f} (sci={r['science_t100']:5.1f}) | "
         f"c50={r['cities_t50']:.2f} c100={r['cities_t100']:.2f} set50={r['settlers_built_t50']:.2f} | "
         f"capped={r['turns_capped_pct']:4.1f}% | {r['elapsed_s']:.1f}s"
     )
@@ -511,6 +513,7 @@ def main():
     parser.add_argument("--suite", choices=["test", "val"], default="test", help="test=200g (2001..2100), val=64g (1001..1032)")
     parser.add_argument("--num-seeds", type=int, default=None, help="Override seed count (x2 seats)")
     parser.add_argument("--checkpoints", nargs="*", default=[], help="Neural .pt checkpoint path(s)")
+    parser.add_argument("--modes", type=str, default="sto_guard,det_guard,sto_raw", help="Comma-separated neural modes: sto_guard,det_guard,sto_raw,det_raw")
     parser.add_argument("--opponent", type=str, default="stock")
     parser.add_argument("--horizon-turns", type=int, default=50)
     parser.add_argument("--turn-structure", type=str, default="simultaneous")
@@ -520,19 +523,44 @@ def main():
     parser.add_argument("--eval-seed", type=int, default=777)
     parser.add_argument("--mods", type=str, default=None)
     parser.add_argument("--skip-controls", action="store_true")
+    parser.add_argument("--log-file", type=str, default=None, help="Append plain UTF-8 log lines here")
+    parser.add_argument("--heartbeat-file", type=str, default=None, help="Optional JSON heartbeat file updated per chunk")
     parser.add_argument("--output", type=str, default="results/eval_rigorous_200g.json")
     args = parser.parse_args()
 
+    log_fp = None
+    if args.log_file:
+        lp = Path(args.log_file)
+        lp.parent.mkdir(parents=True, exist_ok=True)
+        log_fp = open(lp, "a", encoding="utf-8", buffering=1)
+
+    def log(msg: str) -> None:
+        print(msg, flush=True)
+        if log_fp is not None:
+            log_fp.write(msg + "\n")
+            log_fp.flush()
+
+    def touch_hb(phase: str) -> None:
+        if not args.heartbeat_file:
+            return
+        p = Path(args.heartbeat_file)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_suffix(p.suffix + ".tmp")
+        tmp.write_text(json.dumps({"ts": time.time(), "phase": phase}), encoding="utf-8")
+        tmp.replace(p)
+
+    touch_hb("eval:init")
+
     if args.mods:
         loaded = activate_mods([m.strip() for m in args.mods.split(",") if m.strip()])
-        print(f"Activated mods: {loaded}")
+        log(f"Activated mods: {loaded}")
 
     seeds = TEST_SEEDS if args.suite == "test" else VAL_SEEDS
     if args.num_seeds is not None:
         seeds = seeds[: args.num_seeds]
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    print(
+    log(
         f"Rigorous Eval | suite={args.suite} ({len(seeds)*2} games = {len(seeds)} seeds x 2 seats) | "
         f"vs {args.opponent} | {args.horizon_turns}t {args.turn_structure} | eval_seed={args.eval_seed} | device={device}"
     )
@@ -546,6 +574,7 @@ def main():
             ("simple_priority + TurnCycleGuard", lambda s: SimplePriorityPolicy(seed=s), True),
         ]
         for cname, fac, use_g in controls:
+            touch_hb(f"eval:{cname}")
             r = _eval_scripted(
                 cname,
                 fac,
@@ -560,18 +589,22 @@ def main():
                 eval_seed=args.eval_seed,
             )
             results.append(r)
-            _print_row(r)
+            _print_row(r, log_fn=log)
+
+    mode_map = {
+        "det_raw": (True, False, "DET (raw)"),
+        "det_guard": (True, True, "DET + Guard"),
+        "sto_raw": (False, False, "STO (raw)"),
+        "sto_guard": (False, True, "STO + Guard"),
+    }
+    requested_modes = [m.strip() for m in args.modes.split(",") if m.strip() in mode_map]
 
     traces: Dict[str, Any] = {}
     for ckpt_path in args.checkpoints:
         model, _payload = load_policy_checkpoint(ckpt_path, device=device)
         stem = Path(ckpt_path).stem
-        for det, use_g, suffix in [
-            (True, False, "DET (raw)"),
-            (True, True, "DET + Guard"),
-            (False, False, "STO (raw)"),
-            (False, True, "STO + Guard"),
-        ]:
+        for mkey in requested_modes:
+            det, use_g, suffix = mode_map[mkey]
             r = _eval_neural(
                 f"{stem} {suffix}",
                 model,
@@ -586,15 +619,13 @@ def main():
                 use_cycle_guard=use_g,
                 batch_envs=args.batch_envs,
                 eval_seed=args.eval_seed,
+                heartbeat_cb=touch_hb,
             )
             results.append(r)
-            _print_row(r)
+            _print_row(r, log_fn=log)
 
-        traces[f"{stem}_det_guard_seed2001"] = trace_single_game_opening(
+        traces[f"{stem}_det_guard_seed{seeds[0]}"] = trace_single_game_opening(
             model, device, seed=seeds[0], opponent_ai=args.opponent, use_cycle_guard=True, deterministic=True, max_turns=8
-        )
-        traces[f"{stem}_det_raw_seed2001"] = trace_single_game_opening(
-            model, device, seed=seeds[0], opponent_ai=args.opponent, use_cycle_guard=False, deterministic=True, max_turns=8
         )
 
     out_path = Path(args.output)
@@ -611,7 +642,10 @@ def main():
         ),
         encoding="utf-8",
     )
-    print(f"\nSaved rigorous eval to {out_path.resolve()}")
+    touch_hb("eval:done")
+    log(f"Saved rigorous eval to {out_path.resolve()}")
+    if log_fp is not None:
+        log_fp.close()
 
 
 if __name__ == "__main__":

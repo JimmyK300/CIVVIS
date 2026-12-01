@@ -1479,6 +1479,7 @@ pub struct ExpertSample {
 #[derive(Clone, Debug)]
 pub struct ExpertEpisode {
     pub seed: u64,
+    pub rl_seat: usize,
     pub ai_spec: String,
     pub turns: u32,
     pub rl_won: bool,
@@ -1486,14 +1487,42 @@ pub struct ExpertEpisode {
     pub rival_score: i64,
     pub matched_actions: usize,
     pub unmatched_actions: usize,
+    pub abandoned: bool,
+    pub abandon_reason: Option<String>,
     pub samples: Vec<ExpertSample>,
 }
 
 impl CivvisEnvCore {
+    /// Force-close the current RL turn and commit/advance to the next RL turn.
+    fn force_close_rl_turn(&mut self) {
+        let rl_seat = self.cfg.rl_seat;
+        self.actions_valid = false;
+        self.cached_actions.clear();
+        self.actions_this_turn = 0;
+        match self.game.turn_structure {
+            TurnStructure::Sequential => {
+                if !self.game.is_finished() && self.game.current == rl_seat {
+                    let _ = self.game.apply(rl_seat, &Action::EndTurn);
+                }
+                self.advance_sequential_to_rl();
+            }
+            TurnStructure::Simultaneous => {
+                if let Some(sim) = self.active_sim.take() {
+                    self.commit_simultaneous_cycle(sim);
+                    self.prepare_simultaneous_cycle();
+                }
+            }
+        }
+    }
+
     /// Record one complete episode played by built-in expert `ai_spec` (`jack`,
-    /// `stock`, etc.) on the RL seat, matching every expert decision (including
-    /// decomposing `Action::MoveTo` into 1-hex `Action::Move` hops) against the
-    /// exact `legal_actions()` list for clean Behavior Cloning supervision.
+    /// `moonshot`, `tourist`, `stock`, etc.) on the RL seat, matching every
+    /// expert decision (including decomposing `Action::MoveTo` into 1-hex
+    /// `Action::Move` hops) against the exact `legal_actions()` list for clean
+    /// Behavior Cloning supervision.
+    ///
+    /// Includes a hard iteration, turn-progress, and wall-clock guard so a
+    /// degenerate turn or unresolved mandatory prompt can never hang a worker.
     pub fn record_expert_episode(
         &mut self,
         ai_spec: &str,
@@ -1506,8 +1535,36 @@ impl CivvisEnvCore {
         let mut samples = Vec::new();
         let mut matched_actions = 0usize;
         let mut unmatched_actions = 0usize;
+        let mut abandoned = false;
+        let mut abandon_reason: Option<String> = None;
+
+        let ep_start = std::time::Instant::now();
+        let max_episode_secs: u64 = 90;
+        let max_outer_iters = (self.game.max_turns as usize).saturating_mul(2).max(64) + 32;
+        let mut outer_iters = 0usize;
 
         while !self.is_done() && samples.len() < max_samples {
+            if outer_iters >= max_outer_iters {
+                abandoned = true;
+                abandon_reason = Some(format!(
+                    "iteration cap ({max_outer_iters}) reached at turn {}",
+                    self.game.turn
+                ));
+                break;
+            }
+            if ep_start.elapsed().as_secs() >= max_episode_secs {
+                abandoned = true;
+                abandon_reason = Some(format!(
+                    "wall-time cap ({max_episode_secs}s) reached at turn {}",
+                    self.game.turn
+                ));
+                break;
+            }
+            outer_iters += 1;
+
+            let before_turn = self.game.turn;
+            let before_samples = samples.len();
+
             // Shadow-plan the expert's full turn on a clone of the active world
             let mut shadow = self.active_world().clone();
             let mark = shadow.log.len();
@@ -1525,6 +1582,39 @@ impl CivvisEnvCore {
                 if self.is_done() || samples.len() >= max_samples {
                     break;
                 }
+                if ep_start.elapsed().as_secs() >= max_episode_secs {
+                    abandoned = true;
+                    abandon_reason = Some(format!(
+                        "wall-time cap ({max_episode_secs}s) mid-turn at turn {}",
+                        self.game.turn
+                    ));
+                    break;
+                }
+
+                // Never route `EndTurn` through the unmatched private-world branch:
+                // if `EndTurn` is legal, step it normally; otherwise force-close the
+                // turn so simultaneous cycles always commit and `game.turn` advances.
+                if matches!(expert_act, Action::EndTurn) {
+                    let legal = self.legal_actions(Some(true));
+                    if legal.end_turn_idx >= 0 {
+                        let idx = legal.end_turn_idx as usize;
+                        let obs = self.observe();
+                        let turn = obs.turn;
+                        samples.push(ExpertSample {
+                            obs,
+                            legal,
+                            action_idx: idx,
+                            turn,
+                        });
+                        matched_actions += 1;
+                        let _ = self.step(idx)?;
+                    } else {
+                        unmatched_actions += 1;
+                        self.force_close_rl_turn();
+                    }
+                    break;
+                }
+
                 // Decompose `Action::MoveTo { unit, to }` into greedy 1-hex `Action::Move` steps
                 // matching `legal_actions()`.
                 if let Action::MoveTo { unit, to } = expert_act {
@@ -1603,6 +1693,33 @@ impl CivvisEnvCore {
                     }
                 }
             }
+
+            if abandoned {
+                break;
+            }
+
+            // Progress guard: if the turn still did not advance, force-close once;
+            // if still stuck with zero progress, abandon cleanly and report pending kinds.
+            if !self.is_done() && self.game.turn == before_turn {
+                self.force_close_rl_turn();
+                if !self.is_done() && self.game.turn == before_turn && samples.len() == before_samples {
+                    let leg = self.legal_actions(Some(false));
+                    let mut pending: Vec<&'static str> = leg
+                        .kinds
+                        .iter()
+                        .take(8)
+                        .filter_map(|&k| KINDS.get(k as usize).copied())
+                        .collect();
+                    pending.sort_unstable();
+                    pending.dedup();
+                    abandoned = true;
+                    abandon_reason = Some(format!(
+                        "no turn progress at turn {} (pending_legal={:?})",
+                        before_turn, pending
+                    ));
+                    break;
+                }
+            }
         }
 
         let rl_score = self.game.score(rl_seat);
@@ -1615,6 +1732,7 @@ impl CivvisEnvCore {
 
         Ok(ExpertEpisode {
             seed,
+            rl_seat,
             ai_spec: ai_spec.to_string(),
             turns: self.game.reported_turn(),
             rl_won,
@@ -1622,6 +1740,8 @@ impl CivvisEnvCore {
             rival_score,
             matched_actions,
             unmatched_actions,
+            abandoned,
+            abandon_reason,
             samples,
         })
     }

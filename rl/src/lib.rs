@@ -180,6 +180,7 @@ fn expert_episode_to_pydict<'py>(
 ) -> PyResult<Bound<'py, PyDict>> {
     let d = PyDict::new(py);
     d.set_item("seed", ep.seed)?;
+    d.set_item("rl_seat", ep.rl_seat)?;
     d.set_item("ai_spec", ep.ai_spec)?;
     d.set_item("turns", ep.turns)?;
     d.set_item("rl_won", ep.rl_won)?;
@@ -187,6 +188,8 @@ fn expert_episode_to_pydict<'py>(
     d.set_item("rival_score", ep.rival_score)?;
     d.set_item("matched_actions", ep.matched_actions)?;
     d.set_item("unmatched_actions", ep.unmatched_actions)?;
+    d.set_item("abandoned", ep.abandoned)?;
+    d.set_item("abandon_reason", ep.abandon_reason)?;
     let samples = PyList::empty(py);
     for s in ep.samples {
         samples.append(expert_sample_to_pydict(py, s)?)?;

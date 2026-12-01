@@ -1,0 +1,507 @@
+"""Resilient external supervisor for overnight streaming BC (Arm 1 + Arm 2 + locked evals).
+
+Guarantees:
+  - Plain UTF-8 direct file logging (no PowerShell UTF-16 or stderr ErrorRecord noise).
+  - Monitors a JSON heartbeat file updated every wave & every validation chunk; if stale
+    for `> stale_seconds` (default 300s = 5 min), kills the entire child process tree
+    (`taskkill /F /T /PID`) and restarts with `--resume <last.pt> --skip-seeds <wave_episodes>`
+    so a stuck seed is skipped cleanly rather than replayed forever.
+  - Enforces a hard wall-clock deadline per stage.
+  - Isolates stage failures: an Arm 1 error/timeout NEVER cancels Arm 1's eval (falls back
+    to `_last.pt` if `_best.pt` is missing) and NEVER cancels Arm 2 or Arm 2's locked eval.
+  - Designed to be launched detached via `Start-Process` so it survives terminal/turn exit.
+
+Modes:
+  - `overnight`:  Real moonshot run (Arm 1 1.33M -> 200g locked eval -> Arm 2 5.59M -> 200g locked eval)
+  - `rehearsal`:  Full miniature launcher rehearsal (Arm 1 3m -> 8g eval -> Arm 2 3m -> 8g eval)
+  - `stall-test`: Injected-stall recovery proof (hangs on wave 1 -> supervisor kills, skips seeds, resumes & finishes)
+"""
+
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timedelta
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+from typing import Any, Dict, List, Optional, Tuple
+
+
+RL_DIR = Path(__file__).resolve().parents[1]
+PYTHON_EXE = str(RL_DIR / ".venv" / "Scripts" / "python.exe")
+
+
+def _kill_tree(pid: int) -> None:
+    if sys.platform == "win32":
+        subprocess.run(
+            ["taskkill", "/F", "/T", "/PID", str(pid)],
+            capture_output=True,
+            text=True,
+        )
+    else:
+        try:
+            os.kill(pid, 9)
+        except OSError:
+            pass
+
+
+def _read_heartbeat_ts(hb_path: Path) -> Tuple[Optional[float], Dict[str, Any]]:
+    if not hb_path.is_file():
+        return None, {}
+    try:
+        data = json.loads(hb_path.read_text(encoding="utf-8"))
+        return float(data.get("ts", 0.0)), data
+    except Exception:
+        return None, {}
+
+
+class Supervisor:
+    def __init__(self, log_path: Path, hb_path: Path, stale_seconds: float):
+        self.log_path = log_path
+        self.hb_path = hb_path
+        self.stale_seconds = stale_seconds
+        self.log_path.parent.mkdir(parents=True, exist_ok=True)
+        self.hb_path.parent.mkdir(parents=True, exist_ok=True)
+        self.fp = open(self.log_path, "a", encoding="utf-8", buffering=1)
+
+    def log(self, msg: str) -> None:
+        ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        line = f"[{ts}] [SUPERVISOR] {msg}"
+        print(line, flush=True)
+        self.fp.write(line + "\n")
+        self.fp.flush()
+
+    def close(self) -> None:
+        self.fp.close()
+
+    def run_training_stage(
+        self,
+        *,
+        name: str,
+        base_args: List[str],
+        last_ckpt: Path,
+        hard_wall_minutes: float,
+        wave_episodes: int,
+        max_restarts: int = 5,
+        inject_stall_first_attempt_wave: int = -1,
+    ) -> bool:
+        """Run a `pretrain_bc.py` stage with heartbeat stall recovery + hard wall-clock cap."""
+        t_stage_start = time.perf_counter()
+        hard_deadline = t_stage_start + hard_wall_minutes * 60.0
+        restarts = 0
+        skip_seeds_next = 0
+
+        self.log(
+            f"=== START STAGE: {name} | hard_wall={hard_wall_minutes:.1f}m | stale_limit={self.stale_seconds:.0f}s ==="
+        )
+
+        while True:
+            rem_s = hard_deadline - time.perf_counter()
+            if rem_s <= 15.0:
+                self.log(f"Stage {name}: hard wall-clock budget reached; stopping stage cleanly.")
+                return True
+
+            # Give Python a clean grace window inside the supervisor hard cap so
+            # its final 64-game validation eval finishes cleanly before hard timeout.
+            grace_s = 600.0 if hard_wall_minutes >= 30.0 else 20.0
+            soft_budget_min = max(0.5, (rem_s - grace_s) / 60.0) if rem_s > grace_s + 30.0 else max(0.5, rem_s / 60.0)
+            cmd = [
+                PYTHON_EXE,
+                "-u",
+                str(RL_DIR / "scripts" / "pretrain_bc.py"),
+                *base_args,
+                "--max-wall-minutes",
+                f"{soft_budget_min:.2f}",
+                "--log-file",
+                str(self.log_path),
+                "--heartbeat-file",
+                str(self.hb_path),
+            ]
+            if last_ckpt.is_file():
+                cmd.extend(["--resume", str(last_ckpt)])
+            if skip_seeds_next > 0:
+                cmd.extend(["--skip-seeds", str(skip_seeds_next)])
+            if restarts == 0 and inject_stall_first_attempt_wave > 0:
+                cmd.extend(["--inject-stall-wave", str(inject_stall_first_attempt_wave)])
+
+            # Reset heartbeat timestamp before spawn
+            if self.hb_path.is_file():
+                try:
+                    self.hb_path.unlink()
+                except OSError:
+                    pass
+
+            proc = subprocess.Popen(
+                cmd,
+                cwd=str(RL_DIR),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            spawn_t = time.time()
+            self.log(
+                f"Spawned {name} attempt={restarts+1} pid={proc.pid} "
+                f"(resume={last_ckpt.is_file()}, skip_seeds={skip_seeds_next}, soft_budget={soft_budget_min:.1f}m)"
+            )
+
+            stalled = False
+            timed_out = False
+            while proc.poll() is None:
+                now_mono = time.perf_counter()
+                if now_mono >= hard_deadline:
+                    timed_out = True
+                    self.log(f"HARD WALL TIMEOUT on {name} (pid={proc.pid}); terminating tree.")
+                    _kill_tree(proc.pid)
+                    break
+
+                hb_ts, hb_data = _read_heartbeat_ts(self.hb_path)
+                ref_ts = hb_ts if (hb_ts is not None and hb_ts >= spawn_t) else spawn_t
+                age = time.time() - ref_ts
+                if age > self.stale_seconds:
+                    stalled = True
+                    self.log(
+                        f"STALL DETECTED on {name} (pid={proc.pid}): heartbeat stale for {age:.0f}s > {self.stale_seconds:.0f}s "
+                        f"| last_hb={hb_data}. Killing process tree."
+                    )
+                    _kill_tree(proc.pid)
+                    break
+                time.sleep(2.0 if self.stale_seconds < 60.0 else 5.0)
+
+            rc = proc.wait()
+            if timed_out:
+                self.log(f"Stage {name} ended on hard wall cap (elapsed={(time.perf_counter()-t_stage_start)/60:.1f}m).")
+                return True
+
+            if rc == 0 and not stalled:
+                self.log(f"=== FINISHED STAGE: {name} cleanly in {(time.perf_counter()-t_stage_start)/60:.1f}m ===")
+                return True
+
+            restarts += 1
+            if restarts > max_restarts:
+                self.log(f"ERROR: Stage {name} exceeded max_restarts={max_restarts} (rc={rc}); continuing to next stage.")
+                return False
+
+            # Skip past the stalled wave's seeds so restart never loops on the same seed!
+            skip_seeds_next = wave_episodes * 2 if stalled else wave_episodes
+            self.log(
+                f"Restarting {name} (restart {restarts}/{max_restarts}, rc={rc}, stalled={stalled}, "
+                f"next_skip_seeds={skip_seeds_next})"
+            )
+            time.sleep(2.0)
+
+    def run_eval_stage(
+        self,
+        *,
+        name: str,
+        best_ckpt: Path,
+        fallback_ckpt: Path,
+        eval_args: List[str],
+        hard_wall_minutes: float,
+    ) -> bool:
+        """Run `eval_rigorous.py` with heartbeat watch + hard wall cap + fallback to `_last.pt`."""
+        ckpt = best_ckpt if best_ckpt.is_file() else fallback_ckpt
+        if not ckpt.is_file():
+            self.log(f"SKIPPING {name}: neither {best_ckpt} nor {fallback_ckpt} exists.")
+            return False
+
+        t0 = time.perf_counter()
+        deadline = t0 + hard_wall_minutes * 60.0
+        self.log(f"=== START EVAL: {name} | ckpt={ckpt.name} | hard_wall={hard_wall_minutes:.1f}m ===")
+
+        if self.hb_path.is_file():
+            try:
+                self.hb_path.unlink()
+            except OSError:
+                pass
+
+        cmd = [
+            PYTHON_EXE,
+            "-u",
+            str(RL_DIR / "scripts" / "eval_rigorous.py"),
+            *eval_args,
+            "--checkpoints",
+            str(ckpt),
+            "--log-file",
+            str(self.log_path),
+            "--heartbeat-file",
+            str(self.hb_path),
+        ]
+        proc = subprocess.Popen(cmd, cwd=str(RL_DIR), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        spawn_t = time.time()
+        self.log(f"Spawned {name} pid={proc.pid}")
+
+        while proc.poll() is None:
+            if time.perf_counter() >= deadline:
+                self.log(f"HARD WALL TIMEOUT on {name} (pid={proc.pid}); killing tree.")
+                _kill_tree(proc.pid)
+                proc.wait()
+                return False
+            hb_ts, hb_data = _read_heartbeat_ts(self.hb_path)
+            ref_ts = hb_ts if (hb_ts is not None and hb_ts >= spawn_t) else spawn_t
+            if (time.time() - ref_ts) > max(self.stale_seconds, 600.0):
+                self.log(f"EVAL STALL on {name} (pid={proc.pid}, hb={hb_data}); killing tree.")
+                _kill_tree(proc.pid)
+                proc.wait()
+                return False
+            time.sleep(5.0)
+
+        rc = proc.wait()
+        self.log(f"=== FINISHED EVAL: {name} rc={rc} in {(time.perf_counter()-t0)/60:.1f}m ===")
+        return rc == 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description="External supervisor for overnight streaming BC")
+    parser.add_argument("--mode", choices=["overnight", "rehearsal", "stall-test"], default="overnight")
+    parser.add_argument("--teacher", type=str, default="moonshot")
+    parser.add_argument("--arm1-minutes", type=float, default=240.0)
+    parser.add_argument("--arm2-minutes", type=float, default=180.0)
+    parser.add_argument("--stale-seconds", type=float, default=300.0)
+    parser.add_argument("--log-file", type=str, default=None)
+    args = parser.parse_args()
+
+    ts_tag = datetime.now().strftime("%Y%m%d_%H%M%S")
+    if args.log_file:
+        log_path = Path(args.log_file)
+    elif args.mode == "overnight":
+        log_path = RL_DIR / "results" / "overnight_moonshot.log"
+    else:
+        log_path = RL_DIR / "results" / f"supervisor_{args.mode}_{ts_tag}.log"
+    hb_path = RL_DIR / "results" / f"heartbeat_{args.mode}.json"
+
+    sup = Supervisor(log_path=log_path, hb_path=hb_path, stale_seconds=args.stale_seconds)
+    try:
+        sup.log(f"Supervisor PID={os.getpid()} | mode={args.mode} | teacher={args.teacher} | log={log_path}")
+
+        if args.mode == "stall-test":
+            # Inject a guaranteed hang on wave 1; supervisor must detect stale heartbeat,
+            # kill Python, skip seeds, resume cleanly, and finish!
+            prefix = "test_stall_recovery"
+            last_p = RL_DIR / "checkpoints" / f"{prefix}_last.pt"
+            if last_p.is_file():
+                last_p.unlink()
+            ok = sup.run_training_stage(
+                name="INJECTED_STALL_RECOVERY_TEST",
+                base_args=[
+                    "--expert", "tourist",
+                    "--horizon-turns", "50",
+                    "--wave-episodes", "2",
+                    "--num-workers", "2",
+                    "--batch-size", "64",
+                    "--checkpoint-every-minutes", "10",
+                    "--eval-every-minutes", "99",
+                    "--skip-final-eval",
+                    "--start-seed", "450000",
+                    "--checkpoint-prefix", prefix,
+                    "--output", str(RL_DIR / "results" / f"{prefix}.json"),
+                ],
+                last_ckpt=last_p,
+                hard_wall_minutes=3.5,
+                wave_episodes=2,
+                max_restarts=2,
+                inject_stall_first_attempt_wave=1,
+            )
+            sup.log(f"STALL-TEST RESULT: ok={ok}")
+            sys.exit(0 if ok else 1)
+
+        if args.mode == "rehearsal":
+            # Full miniature rehearsal of ALL 4 stages:
+            # Arm 1 (3m) -> 8-game eval -> Arm 2 5.59M (3m) -> 8-game eval
+            for pfx in ("rehearsal_arm1", "rehearsal_arm2_4x"):
+                for suf in ("_last.pt", "_best.pt"):
+                    p = RL_DIR / "checkpoints" / f"{pfx}{suf}"
+                    if p.is_file():
+                        p.unlink()
+
+            sup.run_training_stage(
+                name="REHEARSAL_ARM1_1.33M",
+                base_args=[
+                    "--expert", args.teacher,
+                    "--horizon-turns", "100",
+                    "--wave-episodes", "4",
+                    "--num-workers", "4",
+                    "--batch-size", "128",
+                    "--checkpoint-every-minutes", "1.5",
+                    "--eval-every-minutes", "2.0",
+                    "--val-num-seeds", "4",
+                    "--eval-batch-envs", "4",
+                    "--start-seed", "460000",
+                    "--checkpoint-prefix", "rehearsal_arm1",
+                    "--output", str(RL_DIR / "results" / "rehearsal_arm1.json"),
+                ],
+                last_ckpt=RL_DIR / "checkpoints" / "rehearsal_arm1_last.pt",
+                hard_wall_minutes=3.5,
+                wave_episodes=4,
+            )
+            sup.run_eval_stage(
+                name="REHEARSAL_ARM1_EVAL_8G",
+                best_ckpt=RL_DIR / "checkpoints" / "rehearsal_arm1_best.pt",
+                fallback_ckpt=RL_DIR / "checkpoints" / "rehearsal_arm1_last.pt",
+                eval_args=[
+                    "--suite", "test",
+                    "--num-seeds", "4",
+                    "--horizon-turns", "100",
+                    "--batch-envs", "4",
+                    "--modes", "sto_guard,det_guard",
+                    "--skip-controls",
+                    "--output", str(RL_DIR / "results" / "rehearsal_arm1_eval8g.json"),
+                ],
+                hard_wall_minutes=5.0,
+            )
+            sup.run_training_stage(
+                name="REHEARSAL_ARM2_5.59M",
+                base_args=[
+                    "--expert", args.teacher,
+                    "--horizon-turns", "100",
+                    "--wave-episodes", "4",
+                    "--num-workers", "4",
+                    "--batch-size", "96",
+                    "--lr", "6e-4",
+                    "--lr-min", "6e-5",
+                    "--map-channels", "192",
+                    "--d-model", "256",
+                    "--nhead", "8",
+                    "--transformer-layers", "4",
+                    "--ffn-dim", "1024",
+                    "--num-loops", "7",
+                    "--checkpoint-every-minutes", "1.5",
+                    "--eval-every-minutes", "2.0",
+                    "--val-num-seeds", "4",
+                    "--eval-batch-envs", "4",
+                    "--start-seed", "470000",
+                    "--checkpoint-prefix", "rehearsal_arm2_4x",
+                    "--output", str(RL_DIR / "results" / "rehearsal_arm2_4x.json"),
+                ],
+                last_ckpt=RL_DIR / "checkpoints" / "rehearsal_arm2_4x_last.pt",
+                hard_wall_minutes=3.5,
+                wave_episodes=4,
+            )
+            sup.run_eval_stage(
+                name="REHEARSAL_ARM2_EVAL_8G",
+                best_ckpt=RL_DIR / "checkpoints" / "rehearsal_arm2_4x_best.pt",
+                fallback_ckpt=RL_DIR / "checkpoints" / "rehearsal_arm2_4x_last.pt",
+                eval_args=[
+                    "--suite", "test",
+                    "--num-seeds", "4",
+                    "--horizon-turns", "100",
+                    "--batch-envs", "4",
+                    "--modes", "sto_guard,det_guard",
+                    "--skip-controls",
+                    "--output", str(RL_DIR / "results" / "rehearsal_arm2_eval8g.json"),
+                ],
+                hard_wall_minutes=5.0,
+            )
+            sup.log("=== FULL REHEARSAL COMPLETE ===")
+            return
+
+        # Real overnight run (teacher = moonshot, fresh start, finishes around 06:30)
+        now = datetime.now()
+        eta_arm1 = now + timedelta(minutes=args.arm1_minutes)
+        eta_eval1 = eta_arm1 + timedelta(minutes=25)
+        eta_arm2 = eta_eval1 + timedelta(minutes=args.arm2_minutes)
+        eta_done = eta_arm2 + timedelta(minutes=30)
+        sup.log(
+            f"Overnight Schedule | Arm1={args.arm1_minutes:.0f}m (~{eta_arm1.strftime('%H:%M')}) -> "
+            f"Eval1 (~{eta_eval1.strftime('%H:%M')}) -> Arm2={args.arm2_minutes:.0f}m (~{eta_arm2.strftime('%H:%M')}) -> "
+            f"Eval2 (~{eta_done.strftime('%H:%M')})"
+        )
+
+        # Stage 1: Arm 1 (1.33M) fresh start on moonshot
+        sup.run_training_stage(
+            name=f"ARM1_1.33M_{args.teacher}",
+            base_args=[
+                "--expert", args.teacher,
+                "--horizon-turns", "100",
+                "--wave-episodes", "4",
+                "--num-workers", "4",
+                "--batch-size", "128",
+                "--lr", "1e-3",
+                "--lr-min", "1e-4",
+                "--lr-schedule-minutes", str(args.arm1_minutes),
+                "--checkpoint-every-minutes", "10",
+                "--eval-every-minutes", "30",
+                "--val-num-seeds", "32",
+                "--eval-batch-envs", "32",
+                "--start-seed", "500000",
+                "--checkpoint-prefix", f"bc_{args.teacher}_arm1",
+                "--output", str(RL_DIR / "results" / f"bc_{args.teacher}_arm1.json"),
+            ],
+            last_ckpt=RL_DIR / "checkpoints" / f"bc_{args.teacher}_arm1_last.pt",
+            hard_wall_minutes=args.arm1_minutes + 15.0,
+            wave_episodes=4,
+            max_restarts=5,
+        )
+
+        # Stage 2: Arm 1 locked 200-game test eval (2001..2100 x 2 seats)
+        sup.run_eval_stage(
+            name=f"ARM1_LOCKED_200G_{args.teacher}",
+            best_ckpt=RL_DIR / "checkpoints" / f"bc_{args.teacher}_arm1_best.pt",
+            fallback_ckpt=RL_DIR / "checkpoints" / f"bc_{args.teacher}_arm1_last.pt",
+            eval_args=[
+                "--suite", "test",
+                "--horizon-turns", "100",
+                "--batch-envs", "25",
+                "--modes", "sto_guard,det_guard,sto_raw",
+                "--skip-controls",
+                "--output", str(RL_DIR / "results" / f"eval_{args.teacher}_arm1_locked200.json"),
+            ],
+            hard_wall_minutes=45.0,
+        )
+
+        # Stage 3: Arm 2 (~4.19x larger, 5.59M params) on disjoint seeds >= 2_000_000
+        sup.run_training_stage(
+            name=f"ARM2_5.59M_{args.teacher}",
+            base_args=[
+                "--expert", args.teacher,
+                "--horizon-turns", "100",
+                "--wave-episodes", "4",
+                "--num-workers", "4",
+                "--batch-size", "96",
+                "--lr", "6e-4",
+                "--lr-min", "6e-5",
+                "--lr-schedule-minutes", str(args.arm2_minutes),
+                "--map-channels", "192",
+                "--d-model", "256",
+                "--nhead", "8",
+                "--transformer-layers", "4",
+                "--ffn-dim", "1024",
+                "--num-loops", "7",
+                "--checkpoint-every-minutes", "10",
+                "--eval-every-minutes", "30",
+                "--val-num-seeds", "32",
+                "--eval-batch-envs", "32",
+                "--start-seed", "2000000",
+                "--checkpoint-prefix", f"bc_{args.teacher}_arm2_4x",
+                "--output", str(RL_DIR / "results" / f"bc_{args.teacher}_arm2_4x.json"),
+            ],
+            last_ckpt=RL_DIR / "checkpoints" / f"bc_{args.teacher}_arm2_4x_last.pt",
+            hard_wall_minutes=args.arm2_minutes + 15.0,
+            wave_episodes=4,
+            max_restarts=5,
+        )
+
+        # Stage 4: Arm 2 locked 200-game test eval (2001..2100 x 2 seats)
+        sup.run_eval_stage(
+            name=f"ARM2_LOCKED_200G_{args.teacher}",
+            best_ckpt=RL_DIR / "checkpoints" / f"bc_{args.teacher}_arm2_4x_best.pt",
+            fallback_ckpt=RL_DIR / "checkpoints" / f"bc_{args.teacher}_arm2_4x_last.pt",
+            eval_args=[
+                "--suite", "test",
+                "--horizon-turns", "100",
+                "--batch-envs", "25",
+                "--modes", "sto_guard,det_guard,sto_raw",
+                "--skip-controls",
+                "--output", str(RL_DIR / "results" / f"eval_{args.teacher}_arm2_locked200.json"),
+            ],
+            hard_wall_minutes=60.0,
+        )
+
+        sup.log("=== ALL OVERNIGHT STAGES COMPLETE ===")
+    finally:
+        sup.close()
+
+
+if __name__ == "__main__":
+    main()
