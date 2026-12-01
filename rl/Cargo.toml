@@ -1,0 +1,20 @@
+[package]
+name = "civvis_rl"
+version = "0.1.0"
+edition = "2021"
+description = "Deterministic Rust-Python RL interface for CIVVIS (Phase 0)"
+
+[lib]
+name = "_native"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+civvis = { path = "..", features = ["closed-experiments"] }
+pyo3 = { version = "0.24", features = ["extension-module"] }
+numpy = "0.24"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+lto = false
+codegen-units = 16

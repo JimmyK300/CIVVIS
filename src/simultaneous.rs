@@ -860,63 +860,78 @@ fn step_cycle_pipelined(
     true
 }
 
-/// Advance one whole simultaneous cycle after supplying the mechanism that
-/// turns prepared private worlds into ordered seat plans. Preparation and
-/// commit deliberately stay here on the simulation thread; only this seam is
-/// concurrent, so worker scheduling cannot affect an action or RNG draw.
-fn step_cycle_with_planner<F>(g: &mut Game, census: &mut SimultaneousCensus, plan: F) -> bool
-where
-    F: FnOnce(Vec<(usize, Game)>) -> Vec<(usize, Vec<Action>, UnitDelta)>,
-{
-    let opened = (g.turn, g.current);
-    let cycle_turn = g.turn;
-    // One cycle visits each seat once; the slack absorbs a seat that
-    // comes alive mid-cycle. Exceeding it means the cursor is not
-    // behaving like a turn cursor, which the guard below reports.
-    let bound = 2 * g.players.len() + 8;
+/// A prepared simultaneous turn cycle: each seat in cursor order receives its
+/// own `PlanningRole::Seat` snapshot cloned from an upkeep-only rolling walk
+/// and seeded with `planning_stream(seed, cycle_turn, seat)`.
+pub struct PreparedCycle {
+    pub cycle_turn: u32,
+    pub opened: (u32, usize),
+    pub seats: Vec<(usize, Game)>,
+}
 
-    // ---- Plan: every seat against the world with nobody having acted.
-    // The rolling world takes each seat's EndTurn with no actions, so a
-    // later seat plans with its own upkeep applied and every rival
-    // frozen. Each seat then plans on a private copy of that world.
-    //
-    // Both phases follow the authoritative turn cursor exactly as
-    // `run_game` does, and deliberately do not filter the seats by
-    // `alive`. A seat can be eliminated by its own upkeep — a loyalty
-    // flip taking its last city inside `begin_turn` — after the cursor
-    // has already moved to it, so the cursor legitimately rests on a
-    // dead seat. Selecting seats by any other rule than "whoever the
-    // cursor names" lets the plans and the cursor disagree, and a cycle
-    // that commits nothing advances nothing.
-    // The prepare is engine-only and serial: every seat's world and RNG
-    // stream exist before any deliberation starts, so the fan-out below
-    // has nothing left to decide about ordering.
+/// Prepare one simultaneous turn cycle from the authoritative world without
+/// mutating `g`.
+pub fn prepare_cycle(g: &Game) -> PreparedCycle {
+    let cycle_turn = g.turn;
+    let opened = (g.turn, g.current);
+    let bound = 2 * g.players.len() + 8;
     let mut prepared: Vec<(usize, Game)> = Vec::new();
-    {
-        let mut rolling = g.clone();
-        rolling.set_planning_role(PlanningRole::Rolling);
-        let mut forwarded = 0u64;
-        let mut steps = 0;
-        while rolling.winner.is_none() && rolling.turn == cycle_turn && steps < bound {
-            steps += 1;
-            let seat = rolling.current;
-            if prepared.iter().any(|(planned, _)| *planned == seat) {
-                break;
-            }
-            let mut world = rolling.clone();
-            world.set_planning_role(PlanningRole::Seat);
-            world.rng = planning_stream(g.seed, cycle_turn, seat);
-            prepared.push((seat, world));
-            if !close_seat_turn(&mut rolling, seat, &mut forwarded) {
-                break;
-            }
+    let mut rolling = g.clone();
+    rolling.set_planning_role(PlanningRole::Rolling);
+    let mut forwarded = 0u64;
+    let mut steps = 0;
+    while rolling.winner.is_none() && rolling.turn == cycle_turn && steps < bound {
+        steps += 1;
+        let seat = rolling.current;
+        if prepared.iter().any(|(planned, _)| *planned == seat) {
+            break;
+        }
+        let mut world = rolling.clone();
+        world.set_planning_role(PlanningRole::Seat);
+        world.rng = planning_stream(g.seed, cycle_turn, seat);
+        prepared.push((seat, world));
+        if !close_seat_turn(&mut rolling, seat, &mut forwarded) {
+            break;
         }
     }
+    PreparedCycle {
+        cycle_turn,
+        opened,
+        seats: prepared,
+    }
+}
 
-    // The planner may use the caller thread or the scoped persistent fleet,
-    // but both return the prepared order. The authoritative world only sees
-    // these results below, in turn-cursor order.
-    let planned = plan(prepared);
+/// Run a built-in `Ai` against a prepared seat snapshot and return its recorded
+/// non-`EndTurn` actions and `UnitDelta` for [`commit_cycle`].
+pub fn plan_prepared_seat<A: Ai + ?Sized>(
+    ai: &mut A,
+    seat: usize,
+    mut world: Game,
+) -> (Vec<Action>, UnitDelta) {
+    let unit_snapshot = world.units.snapshot();
+    let mark = world.log.len();
+    ai.take_turn(&mut world, seat);
+    let actions = world
+        .log
+        .since(mark)
+        .take_while(|(pid, _)| *pid == seat)
+        .filter(|(_, action)| !matches!(action, Action::EndTurn))
+        .map(|(_, action)| action.clone())
+        .collect();
+    let unit_delta = world.units.delta_since(&unit_snapshot);
+    (actions, unit_delta)
+}
+
+/// Commit a completed set of per-seat simultaneous plans onto the authoritative
+/// `Game` in turn-cursor order. Returns `false` if the cycle aborted.
+pub fn commit_cycle(
+    g: &mut Game,
+    cycle_turn: u32,
+    opened: (u32, usize),
+    planned: Vec<(usize, Vec<Action>, UnitDelta)>,
+    census: &mut SimultaneousCensus,
+) -> bool {
+    let bound = 2 * g.players.len() + 8;
     let mut plans: BTreeMap<usize, PlannedSeat> = BTreeMap::new();
     for (seat, actions, unit_delta) in planned {
         census.planned += actions.len() as u64;
@@ -929,11 +944,6 @@ where
         );
     }
 
-    // ---- Commit: the plans land on the one authoritative world in
-    // cursor order, through the ordinary rules. A stale order is
-    // dropped; the seat's turn closes through the ordinary EndTurn so
-    // upkeep, the world-turn wrap, and victory checks all run exactly
-    // where a sequential game runs them.
     let mut steps = 0;
     while g.winner.is_none() && g.turn == cycle_turn && steps < bound {
         steps += 1;
@@ -951,31 +961,34 @@ where
                     }
                 }
             }
-            // The cursor reached a seat the planning pass never saw —
-            // one that came alive during this cycle. It takes an empty
-            // turn here and plans normally next turn.
             None => census.unplanned_seats += 1,
         }
         if g.winner.is_none() && g.current == seat && !close_seat_turn(g, seat, &mut census.forced)
         {
-            // Closing failed within the bound. Abandon the game
-            // loudly rather than replaying the same turn forever.
             census.aborted = true;
             return false;
         }
     }
-    // Plans the cursor never reached: their seats were eliminated by an
-    // earlier seat's committed actions in this same cycle.
     census.lost_seats += plans.len() as u64;
 
-    // A cycle that leaves the cursor exactly where it found it would
-    // repeat forever. Nothing in the two phases above should be able to
-    // do that; if one ever does, say so and stop rather than spin.
     if g.winner.is_none() && (g.turn, g.current) == opened {
         census.aborted = true;
         return false;
     }
     true
+}
+
+fn step_cycle_with_planner<F>(
+    g: &mut Game,
+    census: &mut SimultaneousCensus,
+    plan: F,
+) -> bool
+where
+    F: FnOnce(Vec<(usize, Game)>) -> Vec<(usize, Vec<Action>, UnitDelta)>,
+{
+    let prepared = prepare_cycle(g);
+    let planned = plan(prepared.seats);
+    commit_cycle(g, prepared.cycle_turn, prepared.opened, planned, census)
 }
 
 #[cfg(test)]

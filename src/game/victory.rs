@@ -766,7 +766,7 @@ impl Game {
     /// Returns `true` when this call made the world terminal. A played-on
     /// world has no cap, and a Score-enabled world is left to the ordinary
     /// tiebreak in [`Self::do_end_turn`].
-    pub(crate) fn finish_at_turn_limit(&mut self) -> bool {
+    pub fn finish_at_turn_limit(&mut self) -> bool {
         if self.is_finished()
             || self.played_on()
             || self.turn <= self.max_turns
