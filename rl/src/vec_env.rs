@@ -14,8 +14,8 @@ use civvis::game::Game;
 use civvis::simultaneous::{run_structured, SimultaneousCensus};
 
 use crate::env::{
-    build_game_options, build_seat_ais, CivvisEnvCore, EnvConfig, ExpertEpisode, LegalActionsData,
-    ObservationData, StepOutcome,
+    build_game_options, build_seat_ais, sim_stats_at_turn, CivvisEnvCore, EnvConfig,
+    ExpertEpisode, LegalActionsData, ObservationData, StepOutcome,
 };
 
 pub const WORKER_STACK_BYTES: usize = 32 * 1024 * 1024;
@@ -144,6 +144,16 @@ impl CivvisVecEnvCore {
                                                     score_delta: 0,
                                                     lead_rival_score: 0,
                                                     score_parts: [0; 9],
+                                                    science_t50: 0.0,
+                                                    culture_t50: 0.0,
+                                                    sim_yield_t50: 0.0,
+                                                    cities_t50: 0,
+                                                    science_t100: 0.0,
+                                                    culture_t100: 0.0,
+                                                    sim_yield_t100: 0.0,
+                                                    cities_t100: 0,
+                                                    settlers_built: 0,
+                                                    settlers_built_t50: 0,
                                                     actions_this_turn: 0,
                                                     total_actions: 0,
                                                     rejected_actions: 0,
@@ -431,6 +441,14 @@ pub struct BuiltinMatchResult {
     pub rl_score: i64,
     pub lead_rival_score: i64,
     pub score_parts: [i64; 9],
+    pub science_t50: f32,
+    pub culture_t50: f32,
+    pub sim_yield_t50: f32,
+    pub cities_t50: u16,
+    pub science_t100: f32,
+    pub culture_t100: f32,
+    pub sim_yield_t100: f32,
+    pub cities_t100: u16,
     pub sim_planned: u64,
     pub sim_applied: u64,
     pub sim_dropped: u64,
@@ -497,6 +515,9 @@ pub fn run_builtin_matches(
                         .max()
                         .unwrap_or(0);
                     let score_parts = g.score_parts(rl_seat);
+                    let (science_t50, culture_t50, cities_t50) = sim_stats_at_turn(&g, rl_seat, 50);
+                    let (science_t100, culture_t100, cities_t100) =
+                        sim_stats_at_turn(&g, rl_seat, 100);
                     local.push((
                         i,
                         BuiltinMatchResult {
@@ -510,6 +531,14 @@ pub fn run_builtin_matches(
                             rl_score,
                             lead_rival_score,
                             score_parts,
+                            science_t50,
+                            culture_t50,
+                            sim_yield_t50: science_t50 + culture_t50,
+                            cities_t50,
+                            science_t100,
+                            culture_t100,
+                            sim_yield_t100: science_t100 + culture_t100,
+                            cities_t100,
                             sim_planned: census.planned,
                             sim_applied: census.applied,
                             sim_dropped: census.dropped,

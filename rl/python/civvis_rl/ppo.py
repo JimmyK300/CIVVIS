@@ -115,6 +115,9 @@ def load_policy_checkpoint(
     model = CivvisPolicyNet(
         map_channels=int(mc.get("map_channels", 96)),
         d_model=int(mc.get("d_model", 128)),
+        nhead=int(mc.get("nhead", 4)),
+        transformer_layers=int(mc.get("transformer_layers", 3)),
+        ffn_dim=int(mc.get("ffn_dim", 512)),
         num_loops=int(mc.get("num_loops", 7)),
     ).to(device)
     model.load_state_dict(ckpt["model_state"])
@@ -339,6 +342,9 @@ class PPOTrainer:
                 "arch_version": 2,
                 "map_channels": self.model.map_channels,
                 "d_model": self.model.d_model,
+                "nhead": self.model.nhead,
+                "transformer_layers": self.model.transformer_layers,
+                "ffn_dim": self.model.ffn_dim,
                 "num_loops": self.model.num_loops,
                 "in_planes": len(PLANES),
                 "global_dim": GLOBAL_DIM,

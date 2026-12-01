@@ -665,6 +665,9 @@ class CivvisPolicyNet(nn.Module):
         super().__init__()
         self.d_model = d_model
         self.map_channels = map_channels
+        self.nhead = nhead
+        self.transformer_layers = transformer_layers
+        self.ffn_dim = ffn_dim
         self.num_loops = num_loops
 
         self.map_encoder = LoopedHexMapEncoder(

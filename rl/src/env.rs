@@ -425,6 +425,38 @@ pub struct LegalActionsData {
     pub end_turn_idx: i32,
 }
 
+/// Extract exact authoritative `(science_pt, culture_pt, cities)` paid for `pid` at
+/// `target_turn` from `Game::chronicle.turn_stats` (recorded on `PlanningRole::Off`).
+/// Returns `(0.0, 0.0, 0)` if the civilization was eliminated before `target_turn`
+/// or the game has not yet reached `target_turn`. If the game finished early while
+/// `pid` was still alive, uses `pid`'s last recorded turn `<= target_turn`.
+pub fn sim_stats_at_turn(g: &Game, pid: usize, target_turn: u32) -> (f32, f32, u16) {
+    let p_u16 = pid as u16;
+    if let Some(row) = g
+        .chronicle
+        .turn_stats
+        .iter()
+        .find(|r| r.player == p_u16 && r.turn == target_turn)
+    {
+        return (row.science, row.culture, row.cities);
+    }
+    if !g.players[pid].alive {
+        return (0.0, 0.0, 0);
+    }
+    if g.is_finished() || g.reported_turn() >= target_turn {
+        if let Some(row) = g
+            .chronicle
+            .turn_stats
+            .iter()
+            .rev()
+            .find(|r| r.player == p_u16 && r.turn <= target_turn)
+        {
+            return (row.science, row.culture, row.cities);
+        }
+    }
+    (0.0, 0.0, 0)
+}
+
 /// Summary info returned by `step()`.
 #[derive(Clone, Debug)]
 pub struct StepInfo {
@@ -440,6 +472,16 @@ pub struct StepInfo {
     pub score_delta: i64,
     pub lead_rival_score: i64,
     pub score_parts: [i64; 9],
+    pub science_t50: f32,
+    pub culture_t50: f32,
+    pub sim_yield_t50: f32,
+    pub cities_t50: u16,
+    pub science_t100: f32,
+    pub culture_t100: f32,
+    pub sim_yield_t100: f32,
+    pub cities_t100: u16,
+    pub settlers_built: u32,
+    pub settlers_built_t50: u32,
     pub actions_this_turn: usize,
     pub total_actions: u64,
     pub rejected_actions: u64,
@@ -486,6 +528,9 @@ pub struct CivvisEnvCore {
     last_rejected_error: Option<String>,
     prev_score: i64,
     truncated: bool,
+    seen_settler_ids: BTreeSet<u32>,
+    settlers_built: u32,
+    settlers_built_t50: u32,
     sim_census: SimultaneousCensus,
     active_sim: Option<ActiveSimCycle>,
 }
@@ -507,6 +552,12 @@ impl CivvisEnvCore {
         game.set_fog_memory(needs_fog_memory);
         game.set_war_ledger(false);
         let prev_score = game.score(cfg.rl_seat);
+        let seen_settler_ids: BTreeSet<u32> = game
+            .units
+            .values()
+            .filter(|u| u.owner == cfg.rl_seat && u.kind.as_str() == "settler")
+            .map(|u| u.id)
+            .collect();
         Ok(Self {
             cfg,
             seed,
@@ -520,6 +571,9 @@ impl CivvisEnvCore {
             last_rejected_error: None,
             prev_score,
             truncated: false,
+            seen_settler_ids,
+            settlers_built: 0,
+            settlers_built_t50: 0,
             sim_census: SimultaneousCensus::default(),
             active_sim: None,
         })
@@ -1272,8 +1326,24 @@ impl CivvisEnvCore {
             .max()
             .unwrap_or(0);
 
+        let cur_turn = self.game.reported_turn();
+        for u in self.game.units.values() {
+            if u.owner == rl_seat
+                && u.kind.as_str() == "settler"
+                && self.seen_settler_ids.insert(u.id)
+            {
+                self.settlers_built += 1;
+                if cur_turn <= 50 {
+                    self.settlers_built_t50 += 1;
+                }
+            }
+        }
+        let (science_t50, culture_t50, cities_t50) = sim_stats_at_turn(&self.game, rl_seat, 50);
+        let (science_t100, culture_t100, cities_t100) =
+            sim_stats_at_turn(&self.game, rl_seat, 100);
+
         let info = StepInfo {
-            turn: self.game.reported_turn(),
+            turn: cur_turn,
             done,
             terminated,
             truncated,
@@ -1285,6 +1355,16 @@ impl CivvisEnvCore {
             score_delta,
             lead_rival_score,
             score_parts,
+            science_t50,
+            culture_t50,
+            sim_yield_t50: science_t50 + culture_t50,
+            cities_t50,
+            science_t100,
+            culture_t100,
+            sim_yield_t100: science_t100 + culture_t100,
+            cities_t100,
+            settlers_built: self.settlers_built,
+            settlers_built_t50: self.settlers_built_t50,
             actions_this_turn: self.actions_this_turn,
             total_actions: self.total_actions,
             rejected_actions: self.rejected_actions,

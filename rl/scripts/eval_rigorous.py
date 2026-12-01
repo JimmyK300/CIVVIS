@@ -134,7 +134,7 @@ def _eval_scripted(
                 raw_legals = vec.legal_actions_all(include_features=False)
                 acts: List[int] = [0] * k
                 for i in range(k):
-                    if done[i] or obs_list[i]["done"]:
+                    if done[i] or obs_list[i]["done"] or int(raw_legals[i]["count"]) == 0:
                         done[i] = True
                         acts[i] = 0
                         continue
@@ -186,6 +186,16 @@ def _eval_scripted(
                         "rl_won": bool(inf.get("rl_won", False)),
                         "rl_score": int(inf.get("score", 0)),
                         "rival_score": int(inf.get("lead_rival_score", 0)),
+                        "science_t50": float(inf.get("science_t50", 0.0)),
+                        "culture_t50": float(inf.get("culture_t50", 0.0)),
+                        "sim_yield_t50": float(inf.get("sim_yield_t50", 0.0)),
+                        "cities_t50": int(inf.get("cities_t50", 0)),
+                        "science_t100": float(inf.get("science_t100", 0.0)),
+                        "culture_t100": float(inf.get("culture_t100", 0.0)),
+                        "sim_yield_t100": float(inf.get("sim_yield_t100", 0.0)),
+                        "cities_t100": int(inf.get("cities_t100", 0)),
+                        "settlers_built": int(inf.get("settlers_built", 0)),
+                        "settlers_built_t50": int(inf.get("settlers_built_t50", 0)),
                         "total_actions": int(inf.get("total_actions", 0)),
                         "rejected_actions": int(inf.get("rejected_actions", 0)),
                         "cities": int(round(float(g[1]) * 12.0)),
@@ -279,7 +289,7 @@ def _eval_neural(
                 for i, n_c in enumerate(batch.cand_counts):
                     seg_lp = log_probs[offset : offset + n_c]
                     offset += n_c
-                    if done[i] or obs_list[i]["done"]:
+                    if done[i] or obs_list[i]["done"] or int(raw_legals[i]["count"]) == 0:
                         done[i] = True
                         acts[i] = 0
                         continue
@@ -331,6 +341,16 @@ def _eval_neural(
                         "rl_won": bool(inf.get("rl_won", False)),
                         "rl_score": int(inf.get("score", 0)),
                         "rival_score": int(inf.get("lead_rival_score", 0)),
+                        "science_t50": float(inf.get("science_t50", 0.0)),
+                        "culture_t50": float(inf.get("culture_t50", 0.0)),
+                        "sim_yield_t50": float(inf.get("sim_yield_t50", 0.0)),
+                        "cities_t50": int(inf.get("cities_t50", 0)),
+                        "science_t100": float(inf.get("science_t100", 0.0)),
+                        "culture_t100": float(inf.get("culture_t100", 0.0)),
+                        "sim_yield_t100": float(inf.get("sim_yield_t100", 0.0)),
+                        "cities_t100": int(inf.get("cities_t100", 0)),
+                        "settlers_built": int(inf.get("settlers_built", 0)),
+                        "settlers_built_t50": int(inf.get("settlers_built_t50", 0)),
                         "total_actions": int(inf.get("total_actions", 0)),
                         "rejected_actions": int(inf.get("rejected_actions", 0)),
                         "cities": int(round(float(g[1]) * 12.0)),
@@ -357,6 +377,16 @@ def _summarize(
     rl_m, rl_ci = _mean_ci95([float(r["rl_score"]) for r in records])
     rv_m, rv_ci = _mean_ci95([float(r["rival_score"]) for r in records])
     mg_m, mg_ci = _mean_ci95([float(r["rl_score"] - r["rival_score"]) for r in records])
+    sim50_m, sim50_ci = _mean_ci95([float(r["sim_yield_t50"]) for r in records])
+    sci50_m, _ = _mean_ci95([float(r["science_t50"]) for r in records])
+    cul50_m, _ = _mean_ci95([float(r["culture_t50"]) for r in records])
+    sim100_m, sim100_ci = _mean_ci95([float(r["sim_yield_t100"]) for r in records])
+    sci100_m, _ = _mean_ci95([float(r["science_t100"]) for r in records])
+    cul100_m, _ = _mean_ci95([float(r["culture_t100"]) for r in records])
+    c50_m, c50_ci = _mean_ci95([float(r["cities_t50"]) for r in records])
+    c100_m, c100_ci = _mean_ci95([float(r["cities_t100"]) for r in records])
+    set50_m, _ = _mean_ci95([float(r["settlers_built_t50"]) for r in records])
+    set_all_m, _ = _mean_ci95([float(r["settlers_built"]) for r in records])
 
     per_game_kinds = {k: round(kind_counts.get(k, 0) / max(n, 1), 2) for k in KEY_KINDS}
     return {
@@ -371,6 +401,20 @@ def _summarize(
         "mean_margin": round(mg_m, 2),
         "margin_ci95": round(mg_ci, 2),
         "score_ratio": round(rl_m / max(rv_m, 1e-9), 3),
+        "sim_yield_t50": round(sim50_m, 2),
+        "sim_yield_t50_ci95": round(sim50_ci, 2),
+        "science_t50": round(sci50_m, 2),
+        "culture_t50": round(cul50_m, 2),
+        "cities_t50": round(c50_m, 2),
+        "cities_t50_ci95": round(c50_ci, 2),
+        "sim_yield_t100": round(sim100_m, 2),
+        "sim_yield_t100_ci95": round(sim100_ci, 2),
+        "science_t100": round(sci100_m, 2),
+        "culture_t100": round(cul100_m, 2),
+        "cities_t100": round(c100_m, 2),
+        "cities_t100_ci95": round(c100_ci, 2),
+        "settlers_built_t50": round(set50_m, 2),
+        "settlers_built": round(set_all_m, 2),
         "mean_cities": round(float(np.mean([r["cities"] for r in records])), 2),
         "mean_pop": round(float(np.mean([r["pop"] for r in records])), 2),
         "mean_techs": round(float(np.mean([r["techs"] for r in records])), 2),
@@ -454,12 +498,11 @@ def _print_row(r: Dict[str, Any]) -> None:
     print(
         f"  {r['name']:34s} | win={r['win_rate']*100:5.1f}% "
         f"[{r['win_rate_ci95'][0]*100:4.1f},{r['win_rate_ci95'][1]*100:4.1f}] | "
-        f"score={r['mean_rl_score']:6.1f}±{r['rl_score_ci95']:4.1f} vs {r['mean_rival_score']:5.1f} "
-        f"(margin={r['mean_margin']:+6.1f}±{r['margin_ci95']:4.1f}) | "
-        f"cities={r['mean_cities']:.2f} techs={r['mean_techs']:.1f} civics={r['mean_civics']:.1f} | "
-        f"capped={r['turns_capped_pct']:4.1f}% | "
-        f"found={ka['found_city']:.1f} prod={ka['produce']:.1f} res={ka['research']:.1f} "
-        f"mov={ka['move']:.0f} fort={ka['fortify']:.0f} | {r['elapsed_s']:.1f}s"
+        f"score={r['mean_rl_score']:6.1f}±{r['rl_score_ci95']:4.1f} vs {r['mean_rival_score']:5.1f} | "
+        f"sim50={r['sim_yield_t50']:5.1f}±{r['sim_yield_t50_ci95']:3.1f} "
+        f"sim100={r['sim_yield_t100']:6.1f}±{r['sim_yield_t100_ci95']:4.1f} | "
+        f"c50={r['cities_t50']:.2f} c100={r['cities_t100']:.2f} set50={r['settlers_built_t50']:.2f} | "
+        f"capped={r['turns_capped_pct']:4.1f}% | {r['elapsed_s']:.1f}s"
     )
 
 
