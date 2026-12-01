@@ -609,6 +609,12 @@ def _run_rl_finetune(args: argparse.Namespace, log) -> None:
     if resume_payload is not None:
         if "optimizer_state" in resume_payload:
             optimizer.load_state_dict(resume_payload["optimizer_state"])
+        # Always enforce CLI LRs after load_state_dict so phase overrides take effect
+        for pg in optimizer.param_groups:
+            if pg.get("name") == "value_head":
+                pg["lr"] = args.value_lr
+            else:
+                pg["lr"] = args.lr
         if "scaler_state" in resume_payload and resume_payload["scaler_state"] is not None and use_amp:
             scaler.load_state_dict(resume_payload["scaler_state"])
         st = resume_payload.get("rl_state", {})
@@ -618,6 +624,10 @@ def _run_rl_finetune(args: argparse.Namespace, log) -> None:
         total_episodes = int(st.get("total_episodes", 0))
         prior_wall_s = float(st.get("elapsed_wall_s", 0.0))
         post_warmup_wall_s = float(st.get("post_warmup_wall_s", 0.0))
+        prev_phase_label = str(st.get("phase_label", ""))
+        if args.phase_label and prev_phase_label != args.phase_label:
+            # Entering a new phase (e.g. PHASE B): restart beta decay clock for this phase
+            post_warmup_wall_s = 0.0
         best_val_metric = float(st.get("best_val_metric", -1.0))
         val_history = list(st.get("val_history", []))
         if args.skip_seeds > 0:
@@ -634,6 +644,7 @@ def _run_rl_finetune(args: argparse.Namespace, log) -> None:
     ckpt_dir = Path(args.checkpoint_dir)
     last_ckpt_path = ckpt_dir / f"{args.checkpoint_prefix}_last.pt"
     best_ckpt_path = ckpt_dir / f"{args.checkpoint_prefix}_best.pt"
+    final_ckpt_path = (ckpt_dir / args.final_ckpt_name) if args.final_ckpt_name else None
     out_path = Path(args.output)
     val_seeds = VAL_SEEDS[: args.val_num_seeds]
 
@@ -641,6 +652,17 @@ def _run_rl_finetune(args: argparse.Namespace, log) -> None:
     beta_sched_s = (
         args.beta_schedule_minutes if args.beta_schedule_minutes is not None else args.max_wall_minutes
     ) * 60.0
+    if args.phase_label:
+        eff_pol_lr = optimizer.param_groups[0]["lr"]
+        eff_val_lr = optimizer.param_groups[1]["lr"]
+        phase_display = args.phase_label.replace("_", " ")
+        log(
+            f"{phase_display} | lr={eff_pol_lr:.2e} value_lr={eff_val_lr:.2e} | "
+            f"clip={args.clip_eps} | beta={args.beta_start}->{args.beta_end} "
+            f"(sched={beta_sched_s/60:.1f}m, phase_wall={post_warmup_wall_s/60:.1f}m) | "
+            f"warmup={args.warmup_updates} | best_val_sim={best_val_metric:.2f} | "
+            f"final_ckpt={final_ckpt_path.name if final_ckpt_path else last_ckpt_path.name}"
+        )
     ckpt_every_s = args.checkpoint_every_minutes * 60.0
     eval_every_s = args.eval_every_minutes * 60.0
     metric_key = "sim_yield_t100" if args.horizon_turns >= 100 else "sim_yield_t50"
@@ -721,6 +743,7 @@ def _run_rl_finetune(args: argparse.Namespace, log) -> None:
                 "total_episodes": total_episodes,
                 "elapsed_wall_s": elapsed_wall_s,
                 "post_warmup_wall_s": post_warmup_wall_s,
+                "phase_label": args.phase_label,
                 "best_val_metric": best_val_metric,
                 "metric_key": metric_key,
                 "val_history": val_history,
@@ -1121,10 +1144,11 @@ def _run_rl_finetune(args: argparse.Namespace, log) -> None:
                 **{k: round(v, 5) for k, v in metrics.items()},
             }
             update_log.append(entry)
+            es_tag = " [ES]" if metrics["early_stop"] > 0.5 else ""
             log(
                 f"[t={wall_elapsed/60:5.1f}m u={total_updates:4d} {phase_tag}] decs={total_decisions:8,d} eps={total_episodes:4d} | "
                 f"vf={metrics['vf_loss']:6.3f} pg={metrics['pg_loss']:+.4f} kl_ref={metrics['ref_kl']:.4f} "
-                f"kl_ppo={metrics['ppo_kl']:.4f} beta={beta_now:.2f} ent={metrics['entropy']:.2f} | "
+                f"kl_ppo={metrics['ppo_kl']:.4f}{es_tag} beta={beta_now:.2f} ent={metrics['entropy']:.2f} | "
                 f"ep_sim100={sim100_m:5.1f}(sci={sci100_m:4.1f},c={c100_m:.1f},set50={set50_m:.1f}) | "
                 f"{dps:5.0f} dec/s (r={t_roll_s:.1f}s o={t_opt_s:.1f}s) | rss={rss:5.0f}MB priv={priv:5.0f}MB"
             )
@@ -1146,7 +1170,10 @@ def _run_rl_finetune(args: argparse.Namespace, log) -> None:
 
             # Independent 10-minute durable checkpoint
             if wall_elapsed >= next_ckpt_at:
-                _atomic_torch_save(_build_ckpt(prior_wall_s + wall_elapsed), last_ckpt_path)
+                ckpt_obj = _build_ckpt(prior_wall_s + wall_elapsed)
+                _atomic_torch_save(ckpt_obj, last_ckpt_path)
+                if final_ckpt_path is not None:
+                    _atomic_torch_save(ckpt_obj, final_ckpt_path)
                 _save_report(prior_wall_s + wall_elapsed)
                 log(
                     f"  [ckpt] Saved {last_ckpt_path.name} at t={wall_elapsed/60:.1f}m "
@@ -1221,7 +1248,10 @@ def _run_rl_finetune(args: argparse.Namespace, log) -> None:
                         f"  *** New best RL validation {metric_key}={best_val_metric:.2f} "
                         f"(sci100={ev_sto['science_t100']:.1f}) saved to {best_ckpt_path}"
                     )
-                _atomic_torch_save(_build_ckpt(prior_wall_s + post_val_wall), last_ckpt_path)
+                post_val_obj = _build_ckpt(prior_wall_s + post_val_wall)
+                _atomic_torch_save(post_val_obj, last_ckpt_path)
+                if final_ckpt_path is not None:
+                    _atomic_torch_save(post_val_obj, final_ckpt_path)
                 _save_report(prior_wall_s + post_val_wall)
                 gc.collect()
                 last_eval_wall_s = time.perf_counter() - t_run_start
@@ -1238,15 +1268,19 @@ def _run_rl_finetune(args: argparse.Namespace, log) -> None:
             torch.cuda.empty_cache()
 
     wall_total = time.perf_counter() - t_run_start
-    _atomic_torch_save(_build_ckpt(prior_wall_s + wall_total), last_ckpt_path)
+    final_obj = _build_ckpt(prior_wall_s + wall_total)
+    _atomic_torch_save(final_obj, last_ckpt_path)
+    if final_ckpt_path is not None:
+        _atomic_torch_save(final_obj, final_ckpt_path)
     _save_report(prior_wall_s + wall_total)
     touch_heartbeat("rl:done" if exit_code == 0 else "rl:memory_recycle")
     rss_f, priv_f, peak_priv_f = get_mem_and_peak_mb()
+    extra_saved = f" & {final_ckpt_path}" if final_ckpt_path is not None else ""
     log(
         f"Finished RL fine-tune (rc={exit_code}) in {wall_total/60:.2f}m | u={total_updates} | "
         f"decs={total_decisions:,} | eps={total_episodes} | max_tel_err={max_telescope_err:.6f} | "
         f"best_val_{metric_key}={best_val_metric:.2f} | final_rss={rss_f:.0f}MB final_priv={priv_f:.0f}MB peak_priv={peak_priv_f:.0f}MB | "
-        f"saved {last_ckpt_path}"
+        f"saved {last_ckpt_path}{extra_saved}"
     )
     if exit_code != 0:
         sys.exit(exit_code)
@@ -1297,6 +1331,8 @@ def main():
     parser.add_argument("--mods", type=str, default=None)
     parser.add_argument("--checkpoint-dir", type=str, default="checkpoints")
     parser.add_argument("--checkpoint-prefix", type=str, default="rl_moonshot_v2")
+    parser.add_argument("--phase-label", type=str, default="", help="Optional phase tag (e.g. 'PHASE B'); resets beta decay clock on first transition and logs active overrides")
+    parser.add_argument("--final-ckpt-name", type=str, default="", help="Optional separate filename in checkpoint-dir to also save final/latest phase weights")
     parser.add_argument("--output", type=str, default="results/rl_moonshot_v2.json")
     parser.add_argument("--log-file", type=str, default=None)
     parser.add_argument("--heartbeat-file", type=str, default=None)

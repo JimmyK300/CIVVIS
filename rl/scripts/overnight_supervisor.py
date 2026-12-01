@@ -404,11 +404,22 @@ def main():
     parser.add_argument("--run-tag", type=str, default="", help="Optional tag inserted in checkpoint/result prefixes, e.g. 'v2'")
     parser.add_argument("--arm1-minutes", type=float, default=240.0)
     parser.add_argument("--skip-arm1", action="store_true", help="Skip Stage 1 (Arm 1 training) and begin directly at Eval1 using existing Arm 1 checkpoint")
+    parser.add_argument("--skip-eval1", action="store_true", help="Skip Stage 2 (Eval1 on Arm 1) so existing eval1 results are not re-run or overwritten")
     parser.add_argument("--arm1-lr-minutes", type=float, default=None, help="Total wall-clock LR schedule duration for Arm 1 (defaults to --arm1-minutes)")
     parser.add_argument("--arm2-minutes", type=float, default=180.0)
     parser.add_argument("--arm2-mode", choices=["bc4x", "rl"], default="bc4x", help="Arm 2 stage mode: 'bc4x' (default 4x BC) or 'rl' (KL-anchored PPO fine-tune from Arm 1 best)")
     parser.add_argument("--rl-num-envs", type=int, default=32)
     parser.add_argument("--rl-rollout-steps", type=int, default=256)
+    parser.add_argument("--rl-lr", type=float, default=5e-5, help="RL policy + trunk learning rate")
+    parser.add_argument("--rl-value-lr", type=float, default=3e-4, help="RL value head learning rate")
+    parser.add_argument("--rl-clip-eps", type=float, default=0.1, help="RL PPO clip epsilon")
+    parser.add_argument("--rl-beta-start", type=float, default=1.0, help="RL initial KL penalty beta")
+    parser.add_argument("--rl-beta-end", type=float, default=0.2, help="RL final KL penalty beta")
+    parser.add_argument("--rl-beta-schedule-minutes", type=float, default=None, help="RL KL beta linear decay minutes (defaults to max(10, arm2-minutes - 15))")
+    parser.add_argument("--rl-warmup-updates", type=int, default=18, help="RL critic-only warmup updates (set 0 on Phase B resume)")
+    parser.add_argument("--rl-eval-every-minutes", type=float, default=30.0, help="RL validation interval in minutes")
+    parser.add_argument("--rl-phase-label", type=str, default="", help="Optional phase label (e.g. 'PHASE B') passed to train_rl_finetune.py")
+    parser.add_argument("--rl-final-ckpt-name", type=str, default="", help="Optional separate final checkpoint filename in checkpoints/ for RL phase")
     parser.add_argument("--stale-seconds", type=float, default=300.0)
     parser.add_argument("--log-file", type=str, default=None)
     args = parser.parse_args()
@@ -564,15 +575,18 @@ def main():
 
         now = datetime.now()
         arm1_eff_min = 0.0 if args.skip_arm1 else max(0.0, args.arm1_minutes)
+        eval1_eff_min = 0.0 if args.skip_eval1 else 36.0
         eta_arm1 = now + timedelta(minutes=arm1_eff_min)
-        eta_eval1 = eta_arm1 + timedelta(minutes=36)
+        eta_eval1 = eta_arm1 + timedelta(minutes=eval1_eff_min)
         eta_arm2 = eta_eval1 + timedelta(minutes=args.arm2_minutes)
         eta_done = eta_arm2 + timedelta(minutes=36)
         arm2_label = "RL" if args.arm2_mode == "rl" else "Arm2"
         sup.log(
-            f"Overnight Schedule | mode={args.arm2_mode} | skip_arm1={args.skip_arm1} | prefix1={arm1_prefix} prefix2={arm2_prefix} | "
+            f"Overnight Schedule | mode={args.arm2_mode} | skip_arm1={args.skip_arm1} skip_eval1={args.skip_eval1} | "
+            f"prefix1={arm1_prefix} prefix2={arm2_prefix} | "
             f"Arm1={arm1_eff_min:.0f}m (~{eta_arm1.strftime('%H:%M')}) -> "
-            f"Eval1 (~{eta_eval1.strftime('%H:%M')}) -> {arm2_label}={args.arm2_minutes:.0f}m (~{eta_arm2.strftime('%H:%M')}) -> "
+            f"Eval1={'SKIP' if args.skip_eval1 else '~' + eta_eval1.strftime('%H:%M')} -> "
+            f"{arm2_label}={args.arm2_minutes:.0f}m (~{eta_arm2.strftime('%H:%M')}) -> "
             f"Eval2 (~{eta_done.strftime('%H:%M')})"
         )
 
@@ -611,20 +625,26 @@ def main():
             )
 
         # Stage 2: Arm 1 locked 200-game test eval (2001..2100 x 2 seats)
-        sup.run_eval_stage(
-            name=f"ARM1{tag.upper()}_LOCKED_200G_{args.teacher}",
-            best_ckpt=RL_DIR / "checkpoints" / f"{arm1_prefix}_best.pt",
-            fallback_ckpt=RL_DIR / "checkpoints" / f"{arm1_prefix}_last.pt",
-            eval_args=[
-                "--suite", "test",
-                "--horizon-turns", "100",
-                "--batch-envs", "20",
-                "--modes", "sto_guard,det_guard,sto_raw",
-                "--skip-controls",
-                "--output", str(eval1_json),
-            ],
-            hard_wall_minutes=50.0,
-        )
+        if args.skip_eval1:
+            sup.log(
+                f"Skipping Stage 2 (ARM1{tag.upper()}_LOCKED_200G_{args.teacher}) per --skip-eval1; "
+                f"preserving existing {eval1_json.name} and proceeding directly to {arm2_label}."
+            )
+        else:
+            sup.run_eval_stage(
+                name=f"ARM1{tag.upper()}_LOCKED_200G_{args.teacher}",
+                best_ckpt=RL_DIR / "checkpoints" / f"{arm1_prefix}_best.pt",
+                fallback_ckpt=RL_DIR / "checkpoints" / f"{arm1_prefix}_last.pt",
+                eval_args=[
+                    "--suite", "test",
+                    "--horizon-turns", "100",
+                    "--batch-envs", "20",
+                    "--modes", "sto_guard,det_guard,sto_raw",
+                    "--skip-controls",
+                    "--output", str(eval1_json),
+                ],
+                hard_wall_minutes=50.0,
+            )
 
         # Stage 3: Arm 2 (either 4x BC or KL-anchored RL fine-tune from Arm 1 best)
         if args.arm2_minutes > 0:
@@ -632,41 +652,51 @@ def main():
                 arm1_best_p = RL_DIR / "checkpoints" / f"{arm1_prefix}_best.pt"
                 arm1_last_p = RL_DIR / "checkpoints" / f"{arm1_prefix}_last.pt"
                 init_ckpt = arm1_best_p if arm1_best_p.is_file() else arm1_last_p
+                beta_sched_min = (
+                    args.rl_beta_schedule_minutes
+                    if args.rl_beta_schedule_minutes is not None
+                    else max(10.0, args.arm2_minutes - 15.0)
+                )
+                rl_base_args = [
+                    "--init-checkpoint", str(init_ckpt),
+                    "--opponent", "stock",
+                    "--horizon-turns", "100",
+                    "--turn-structure", "simultaneous",
+                    "--city-states", "2",
+                    "--max-actions-per-turn", "48",
+                    "--num-envs", str(args.rl_num_envs),
+                    "--rollout-steps", str(args.rl_rollout_steps),
+                    "--bptt-seq-len", "16",
+                    "--minibatch-steps", "16",
+                    "--ppo-epochs", "2",
+                    "--gamma-turn", "0.997",
+                    "--lambda-turn", "0.95",
+                    "--clip-eps", str(args.rl_clip_eps),
+                    "--lr", str(args.rl_lr),
+                    "--value-lr", str(args.rl_value_lr),
+                    "--ent-coef", "0.002",
+                    "--beta-start", str(args.rl_beta_start),
+                    "--beta-end", str(args.rl_beta_end),
+                    "--beta-schedule-minutes", str(beta_sched_min),
+                    "--target-kl", "0.02",
+                    "--warmup-updates", str(args.rl_warmup_updates),
+                    "--checkpoint-every-minutes", "10",
+                    "--eval-every-minutes", str(args.rl_eval_every_minutes),
+                    "--val-num-seeds", "32",
+                    "--eval-batch-envs", "16",
+                    "--max-priv-mb", "13000",
+                    "--start-seed", "3000000",
+                    "--checkpoint-prefix", arm2_prefix,
+                    "--output", str(RL_DIR / "results" / f"{arm2_prefix}.json"),
+                ]
+                if args.rl_phase_label:
+                    rl_base_args.extend(["--phase-label", args.rl_phase_label])
+                if args.rl_final_ckpt_name:
+                    rl_base_args.extend(["--final-ckpt-name", args.rl_final_ckpt_name])
                 sup.run_training_stage(
                     name=f"RL_FINETUNE{tag.upper()}_{args.teacher}",
                     script_name="train_rl_finetune.py",
-                    base_args=[
-                        "--init-checkpoint", str(init_ckpt),
-                        "--opponent", "stock",
-                        "--horizon-turns", "100",
-                        "--turn-structure", "simultaneous",
-                        "--city-states", "2",
-                        "--max-actions-per-turn", "48",
-                        "--num-envs", str(args.rl_num_envs),
-                        "--rollout-steps", str(args.rl_rollout_steps),
-                        "--bptt-seq-len", "16",
-                        "--minibatch-steps", "16",
-                        "--ppo-epochs", "2",
-                        "--gamma-turn", "0.997",
-                        "--lambda-turn", "0.95",
-                        "--clip-eps", "0.1",
-                        "--lr", "5e-5",
-                        "--value-lr", "3e-4",
-                        "--ent-coef", "0.002",
-                        "--beta-start", "1.0",
-                        "--beta-end", "0.2",
-                        "--beta-schedule-minutes", str(max(10.0, args.arm2_minutes - 15.0)),
-                        "--target-kl", "0.02",
-                        "--warmup-updates", "18",
-                        "--checkpoint-every-minutes", "10",
-                        "--eval-every-minutes", "30",
-                        "--val-num-seeds", "32",
-                        "--eval-batch-envs", "16",
-                        "--max-priv-mb", "13000",
-                        "--start-seed", "3000000",
-                        "--checkpoint-prefix", arm2_prefix,
-                        "--output", str(RL_DIR / "results" / f"{arm2_prefix}.json"),
-                    ],
+                    base_args=rl_base_args,
                     last_ckpt=RL_DIR / "checkpoints" / f"{arm2_prefix}_last.pt",
                     hard_wall_minutes=args.arm2_minutes + 15.0,
                     wave_episodes=args.rl_num_envs,
