@@ -1,0 +1,45 @@
+{
+  "swordsman": {
+    "strength": 36,
+    "resource_cost": 14
+  },
+  "horseman": {
+    "strength": 35,
+    "maintenance": 1,
+    "resource_cost": 14
+  },
+  "catapult": {
+    "strength": 23,
+    "bombard_strength": 45
+  },
+  "knight": {
+    "cost": 200,
+    "strength": 48,
+    "resource_cost": 14
+  },
+  "man_at_arms": {
+    "cost": 200,
+    "tech": "military_tactics",
+    "resource_cost": 14
+  },
+  "trebuchet": {
+    "cost": 160
+  },
+  "musketman": {
+    "cost": 220,
+    "resource_cost": 14
+  },
+  "galley": {
+    "strength": 25
+  },
+  "quadrireme": {
+    "strength": 25,
+    "ranged_strength": 30
+  },
+  "privateer": {
+    "cost": 240
+  },
+  "saka_horse_archer": {
+    "ranged_strength": 30
+  }
+}

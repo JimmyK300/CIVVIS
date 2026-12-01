@@ -1,0 +1,120 @@
+{
+  "amani": {
+    "promotions": {
+      "affluence": {
+        "effects": {
+          "strategic_resource_accumulation": 2
+        }
+      }
+    }
+  },
+  "liang": {
+    "establish_turns": 4,
+    "promotions": {
+      "zoning_commissioner": {
+        "effects": {
+          "district_production_pct": 25
+        }
+      },
+      "water_works": {
+        "effects": {
+          "neighborhood_aqueduct_housing": 3,
+          "canal_dam_amenity": 2
+        }
+      }
+    }
+  },
+  "magnus": {
+    "establish_turns": 4,
+    "effects": {
+      "harvest_pct": 40
+    },
+    "promotions": {
+      "surplus_logistics": {
+        "effects": {
+          "incoming_trade_food": 1
+        }
+      },
+      "provision": {
+        "effects": {
+          "industrial_zone_building_production_pct": 25
+        }
+      },
+      "industrialist": {
+        "effects": {
+          "power_per_resource_bonus": 2,
+          "power_plant_production": 4
+        }
+      },
+      "black_marketeer": {
+        "effects": {
+          "building_yield:workshop:production": 2,
+          "building_yield:factory:production": 4,
+          "building_yield:coal_power_plant:production": 7,
+          "building_yield:oil_power_plant:production": 7,
+          "building_yield:nuclear_power_plant:production": 7
+        }
+      }
+    }
+  },
+  "moksha": {
+    "establish_turns": 4,
+    "effects": {
+      "culture_pct": 15
+    },
+    "promotions": {
+      "grand_inquisitor": {
+        "effects": {
+          "culture_per_pop": 1
+        }
+      },
+      "patron_saint": {
+        "effects": {
+          "great_work_tourism_pct": 100
+        }
+      },
+      "divine_architect": {
+        "effects": {
+          "holy_site_building_production_pct": 25
+        }
+      }
+    }
+  },
+  "pingala": {
+    "establish_turns": 4,
+    "effects": {
+      "culture_pct": null
+    },
+    "promotions": {
+      "connoisseur": {
+        "effects": {
+          "culture_per_pop": null,
+          "theater_square_building_production_pct": null,
+          "building_yield:library:science": 3,
+          "building_yield:university:science": 5,
+          "building_yield:research_lab:science": 7
+        }
+      },
+      "curator": {
+        "effects": {
+          "great_work_tourism_pct": null
+        }
+      }
+    }
+  },
+  "reyna": {
+    "establish_turns": 4,
+    "effects": {
+      "incoming_foreign_trade_gold": 4
+    }
+  },
+  "victor": {
+    "promotions": {
+      "arms_race_proponent": {
+        "effects": {
+          "nuclear_armament_production_pct": 50
+        }
+      }
+    }
+  }
+}

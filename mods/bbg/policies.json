@@ -1,0 +1,47 @@
+{
+  "god_king": {
+    "note": "BBG: +2 Faith and +1 Gold in the Capital.",
+    "effects": {
+      "capital_faith": 2,
+      "capital_gold": 1
+    }
+  },
+  "bastions": {
+    "note": "BBG: +6 City Defense Strength (city ranged strength bonus removed).",
+    "effects": {
+      "city_defense": 6,
+      "city_ranged": null
+    }
+  },
+  "limes": {
+    "civic": "games_recreation",
+    "note": "BBG: Unlocked at Games & Recreation; +50% Production toward defensive buildings.",
+    "effects": {
+      "wall_production_pct": 50
+    }
+  },
+  "natural_philosophy": {
+    "note": "BBG: +50% Campus adjacency bonuses.",
+    "effects": {
+      "campus_adjacency_pct": 50
+    }
+  },
+  "simultaneum": {
+    "note": "BBG: +100% Faith from Holy Site buildings at 15+ Population and +100% where Holy Site adjacency is 4+ (200% sum split by engine).",
+    "effects": {
+      "holy_site_building_faith_pct": 200
+    }
+  },
+  "free_market": {
+    "note": "BBG: +100% Gold from Commercial Hub buildings at 15+ Population and +100% where Commercial Hub adjacency is 4+ (200% sum split by engine).",
+    "effects": {
+      "commercial_building_gold_pct": 200
+    }
+  },
+  "grand_opera": {
+    "note": "BBG: +100% Culture from Theater Square buildings at 15+ Population and +100% where Theater Square adjacency is 4+ (200% sum split by engine).",
+    "effects": {
+      "theater_building_culture_pct": 200
+    }
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "coal_power_plant": {
+    "cost": 330
+  },
+  "arena": {
+    "effects": {
+      "tourism_after_conservation": 3
+    }
+  },
+  "ferris_wheel": {
+    "effects": {
+      "tourism": 6
+    }
+  },
+  "shopping_mall": {
+    "effects": {
+      "tourism": 20
+    }
+  }
+}

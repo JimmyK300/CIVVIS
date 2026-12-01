@@ -1,0 +1,103 @@
+{
+  "pantheon": {
+    "fertility_rites": {
+      "note": "BBG: removes free Builder; +15% city growth rate",
+      "effects": {
+        "growth_pct": 15,
+        "free_builder": null
+      }
+    },
+    "god_of_the_forge": {
+      "note": "BBG: +30% production toward ancient/classical military units",
+      "effects": {
+        "early_military_production_pct": 30
+      }
+    },
+    "religious_settlements": {
+      "note": "BBG: removes free Settler; border expansion 50% faster",
+      "effects": {
+        "border_growth_pct": 50,
+        "free_settler": null
+      }
+    },
+    "city_patron_goddess": {
+      "note": "BBG: +50% Production toward districts in cities with no specialty district",
+      "effects": {
+        "first_district_production_pct": 50
+      }
+    },
+    "monument_to_the_gods": {
+      "note": "BBG: +20% Production toward Ancient and Classical era wonders",
+      "effects": {
+        "ancient_classical_wonder_production_pct": 20
+      }
+    }
+  },
+  "founder": {
+    "tithe": {
+      "note": "BBG: +2 Gold per city following the religion",
+      "effects": {
+        "gold_per_city": 2
+      }
+    },
+    "world_church": {
+      "note": "BBG: +1 Culture per 3 followers",
+      "effects": {
+        "culture_per_followers": 0.3333334
+      }
+    },
+    "cross_cultural_dialogue": {
+      "note": "BBG: +1 Science per 3 followers of this religion in other civilizations",
+      "effects": {
+        "science_per_foreign_followers": 0.3333334
+      }
+    },
+    "pilgrimage": {
+      "note": "BBG: +3 Faith per city following the religion",
+      "effects": {
+        "faith_per_city": 3
+      }
+    }
+  },
+  "follower": {
+    "choral_music": {
+      "note": "BBG: Shrines provide +2 Culture and Temples provide +4 Culture",
+      "effects": {
+        "holy_building_culture": null,
+        "building_yield:shrine:culture": 2,
+        "building_yield:temple:culture": 4
+      }
+    },
+    "work_ethic": {
+      "note": "BBG: Shrines provide +2 Production and Temples provide +4 Production (replaces Holy Site adjacency)",
+      "effects": {
+        "holy_site_production_from_adjacency": null,
+        "building_yield:shrine:production": 2,
+        "building_yield:temple:production": 4
+      }
+    },
+    "feed_the_world": {
+      "note": "BBG: Shrines provide +2 Food and +1 Housing; Temples provide +4 Food and +1 Housing",
+      "effects": {
+        "shrine_food": 2,
+        "temple_food": 4,
+        "shrine_housing": 1,
+        "temple_housing": 1
+      }
+    }
+  },
+  "enhancer": {
+    "just_war": {
+      "note": "BBG (Crusade): +5 Combat Strength near foreign cities following this religion",
+      "effects": {
+        "foreign_city_combat_strength": 5
+      }
+    },
+    "defender_of_the_faith": {
+      "note": "BBG: +3 Combat Strength near friendly cities following this religion",
+      "effects": {
+        "friendly_city_combat_strength": 3
+      }
+    }
+  }
+}

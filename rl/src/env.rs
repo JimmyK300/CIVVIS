@@ -1083,6 +1083,27 @@ impl CivvisEnvCore {
         }
         h
     }
+
+    /// Serialize the authoritative `Game` into CIVVIS's native `civvis.save`
+    /// JSON envelope (`civvis::protocol::save_value`), readable by `civvis play`
+    /// and `POST /load`.
+    pub fn save_json_string(&self) -> Result<String, String> {
+        let value = civvis::protocol::save_value(&self.game)
+            .map_err(|e| format!("serialize save failed: {e}"))?;
+        serde_json::to_string(&value).map_err(|e| format!("encode save failed: {e}"))
+    }
+
+    /// Write the authoritative `Game` to `path` as a `.save.json` file.
+    pub fn save_json(&self, path: &str) -> Result<(), String> {
+        let json = self.save_json_string()?;
+        if let Some(parent) = std::path::Path::new(path).parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("create dir failed: {e}"))?;
+            }
+        }
+        std::fs::write(path, json).map_err(|e| format!("write {path} failed: {e}"))
+    }
 }
 
 pub fn action_feature_width() -> usize {

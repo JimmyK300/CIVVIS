@@ -1,0 +1,22 @@
+{
+  "etemenanki": {
+    "effects": {
+      "empire_marsh_science": 1
+    }
+  },
+  "temple_artemis": {
+    "cost": 220,
+    "yields": {
+      "food": 3
+    },
+    "housing": 2
+  },
+  "colosseum": {
+    "yields": {
+      "culture": 1
+    }
+  },
+  "kilwa_kisiwani": {
+    "cost": 800
+  }
+}

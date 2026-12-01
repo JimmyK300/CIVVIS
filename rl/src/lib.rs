@@ -333,6 +333,18 @@ impl PyCivvisEnv {
         Ok(out[0])
     }
 
+    /// Save the authoritative game state to a CIVVIS `.save.json` file.
+    fn save_json(&self, py: Python<'_>, path: String) -> PyResult<()> {
+        py.allow_threads(move || self.vec.save_json_env(0, path))
+            .map_err(PyRuntimeError::new_err)
+    }
+
+    /// Return the authoritative game state as a `civvis.save` JSON string.
+    fn save_json_string(&self, py: Python<'_>) -> PyResult<String> {
+        py.allow_threads(|| self.vec.save_json_string_env(0))
+            .map_err(PyRuntimeError::new_err)
+    }
+
     #[getter]
     fn seed(&self) -> u64 {
         self.last_seed

@@ -48,6 +48,13 @@ enum WorkerCmd {
     Fingerprint {
         reply: mpsc::Sender<u64>,
     },
+    SaveJson {
+        path: String,
+        reply: mpsc::Sender<Result<(), String>>,
+    },
+    SaveJsonString {
+        reply: mpsc::Sender<Result<String, String>>,
+    },
     Shutdown,
 }
 
@@ -175,6 +182,12 @@ impl CivvisVecEnvCore {
                             }
                             WorkerCmd::Fingerprint { reply } => {
                                 let _ = reply.send(env.state_fingerprint());
+                            }
+                            WorkerCmd::SaveJson { path, reply } => {
+                                let _ = reply.send(env.save_json(&path));
+                            }
+                            WorkerCmd::SaveJsonString { reply } => {
+                                let _ = reply.send(env.save_json_string());
                             }
                             WorkerCmd::Shutdown => break,
                         }
@@ -365,6 +378,30 @@ impl CivvisVecEnvCore {
             );
         }
         Ok(out)
+    }
+
+    pub fn save_json_env(&self, idx: usize, path: String) -> Result<(), String> {
+        let w = self
+            .workers
+            .get(idx)
+            .ok_or_else(|| format!("env index {idx} out of range"))?;
+        let (tx, rx) = mpsc::channel();
+        w.tx.send(WorkerCmd::SaveJson { path, reply: tx })
+            .map_err(|_| "worker channel closed".to_string())?;
+        rx.recv()
+            .map_err(|_| "worker terminated unexpectedly".to_string())?
+    }
+
+    pub fn save_json_string_env(&self, idx: usize) -> Result<String, String> {
+        let w = self
+            .workers
+            .get(idx)
+            .ok_or_else(|| format!("env index {idx} out of range"))?;
+        let (tx, rx) = mpsc::channel();
+        w.tx.send(WorkerCmd::SaveJsonString { reply: tx })
+            .map_err(|_| "worker channel closed".to_string())?;
+        rx.recv()
+            .map_err(|_| "worker terminated unexpectedly".to_string())?
     }
 }
 

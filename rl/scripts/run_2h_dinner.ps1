@@ -26,7 +26,9 @@ param(
     [string]$ResumeFrom = "checkpoints\phase1_last.pt"
 )
 
-$ErrorActionPreference = "Stop"
+# Windows PowerShell 5.1 treats native stderr lines (like harmless MIOpen warnings)
+# as terminating errors under ErrorActionPreference=Stop when merged with 2>&1.
+$ErrorActionPreference = "Continue"
 $RlDir = Split-Path -Parent $PSScriptRoot
 Set-Location $RlDir
 
@@ -71,6 +73,7 @@ Write-Host "============================================================" -Foreg
     --eval-every 100 `
     --checkpoint-prefix phase1_2h_s1 `
     --output results\phase1_2h_stage1.json 2>&1 | Tee-Object -FilePath $LogFile
+if ($LASTEXITCODE -ne 0) { throw "Stage 1 failed with exit code $LASTEXITCODE" }
 
 $Stage1Best = "checkpoints\phase1_2h_s1_best.pt"
 if (-not (Test-Path $Stage1Best)) {
@@ -101,6 +104,7 @@ Write-Host "`n>>> Stage 1 complete. Starting Stage 2 from $Stage1Best (${Stage2M
     --eval-every 100 `
     --checkpoint-prefix phase1_2h_s2 `
     --output results\phase1_2h_stage2.json 2>&1 | Tee-Object -FilePath $LogFile -Append
+if ($LASTEXITCODE -ne 0) { throw "Stage 2 failed with exit code $LASTEXITCODE" }
 
 Write-Host "`n>>> Stage 2 complete. Running final canonical 16-game evaluation..." -ForegroundColor Green
 
