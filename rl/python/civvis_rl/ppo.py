@@ -295,7 +295,7 @@ class TorchPolicyAdapter:
     ) -> Tuple[List[int], List[Dict[str, Any]]]:
         if self.guard is not None:
             filtered = [
-                self.guard.filter_legal(i, int(obs_list[i]["turn"]), legal_list[i])
+                self.guard.filter_legal(i, int(obs_list[i]["turn"]), legal_list[i], obs_list[i])
                 for i in range(len(obs_list))
             ]
         else:

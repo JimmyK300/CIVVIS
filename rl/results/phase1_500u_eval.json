@@ -1,0 +1,904 @@
+[
+  {
+    "checkpoint": "checkpoints\\phase1_best.pt",
+    "total_env_steps": 428658,
+    "total_updates": 320,
+    "deterministic": {
+      "games": 16,
+      "wins": 0,
+      "win_rate": 0.0,
+      "mean_rl_score": 32.4,
+      "mean_rival_score": 115.0,
+      "mean_score_margin": -82.6,
+      "score_ratio": 0.282,
+      "mean_total_actions": 205.3,
+      "top_actions": [
+        [
+          "move",
+          1310
+        ],
+        [
+          "end_turn",
+          798
+        ],
+        [
+          "fortify",
+          167
+        ],
+        [
+          "demand_gold",
+          164
+        ],
+        [
+          "produce",
+          160
+        ],
+        [
+          "buy_plot",
+          134
+        ],
+        [
+          "research",
+          90
+        ],
+        [
+          "link_units",
+          77
+        ]
+      ],
+      "elapsed_s": 6.76,
+      "records": [
+        {
+          "seed": 1001,
+          "rl_seat": 0,
+          "turn": 50,
+          "rl_won": false,
+          "rl_alive": true,
+          "rl_score": 37,
+          "rival_score": 144,
+          "rejected_actions": 0,
+          "total_actions": 272
+        },
+        {
+          "seed": 1002,
+          "rl_seat": 0,
+          "turn": 50,
+          "rl_won": false,
+          "rl_alive": true,
+          "rl_score": 44,
+          "rival_score": 113,
+          "rejected_actions": 0,
+          "total_actions": 246
+        },
+        {
+          "seed": 1003,
+          "rl_seat": 0,
+          "turn": 50,
+          "rl_won": false,
+          "rl_alive": true,
+          "rl_score": 32,
+          "rival_score": 98,
+          "rejected_actions": 0,
+          "total_actions": 262
+        },
+        {
+          "seed": 1004,
+          "rl_seat": 0,
+          "turn": 50,
+          "rl_won": false,
+          "rl_alive": true,
+          "rl_score": 34,
+          "rival_score": 66,
+          "rejected_actions": 0,
+          "total_actions": 201
+        },
+        {
+          "seed": 1005,
+          "rl_seat": 0,
+          "turn": 50,
+          "rl_won": false,
+          "rl_alive": true,
+          "rl_score": 39,
+          "rival_score": 102,
+          "rejected_actions": 0,
+          "total_actions": 241
+        },
+        {
+          "seed": 1006,
+          "rl_seat": 0,
+          "turn": 50,
+          "rl_won": false,
+          "rl_alive": true,
+          "rl_score": 34,
+          "rival_score": 81,
+          "rejected_actions": 0,
+          "total_actions": 192
+        },
+        {
+          "seed": 1007,
+          "rl_seat": 0,
+          "turn": 50,
+          "rl_won": false,
+          "rl_alive": true,
+          "rl_score": 29,
+          "rival_score": 105,
+          "rejected_actions": 0,
+          "total_actions": 195
+        },
+        {
+          "seed": 1008,
+          "rl_seat": 0,
+          "turn": 50,
+          "rl_won": false,
+          "rl_alive": true,
+          "rl_score": 36,
+          "rival_score": 133,
+          "rejected_actions": 0,
+          "total_actions": 245
+        },
+        {
+          "seed": 1001,
+          "rl_seat": 1,
+          "turn": 49,
+          "rl_won": false,
+          "rl_alive": true,
+          "rl_score": 17,
+          "rival_score": 109,
+          "rejected_actions": 0,
+          "total_actions": 110
+        },
+        {
+          "seed": 1002,
+          "rl_seat": 1,
+          "turn": 50,
+          "rl_won": false,
+          "rl_alive": true,
+          "rl_score": 38,
+          "rival_score": 146,
+          "rejected_actions": 0,
+          "total_actions": 179
+        },
+        {
+          "seed": 1003,
+          "rl_seat": 1,
+          "turn": 50,
+          "rl_won": false,
+          "rl_alive": true,
+          "rl_score": 26,
+          "rival_score": 136,
+          "rejected_actions": 0,
+          "total_actions": 251
+        },
+        {
+          "seed": 1004,
+          "rl_seat": 1,
+          "turn": 50,
+          "rl_won": false,
+          "rl_alive": true,
+          "rl_score": 19,
+          "rival_score": 103,
+          "rejected_actions": 0,
+          "total_actions": 121
+        },
+        {
+          "seed": 1005,
+          "rl_seat": 1,
+          "turn": 50,
+          "rl_won": false,
+          "rl_alive": true,
+          "rl_score": 38,
+          "rival_score": 156,
+          "rejected_actions": 0,
+          "total_actions": 202
+        },
+        {
+          "seed": 1006,
+          "rl_seat": 1,
+          "turn": 50,
+          "rl_won": false,
+          "rl_alive": true,
+          "rl_score": 35,
+          "rival_score": 147,
+          "rejected_actions": 0,
+          "total_actions": 182
+        },
+        {
+          "seed": 1007,
+          "rl_seat": 1,
+          "turn": 50,
+          "rl_won": false,
+          "rl_alive": true,
+          "rl_score": 25,
+          "rival_score": 105,
+          "rejected_actions": 0,
+          "total_actions": 117
+        },
+        {
+          "seed": 1008,
+          "rl_seat": 1,
+          "turn": 50,
+          "rl_won": false,
+          "rl_alive": true,
+          "rl_score": 35,
+          "rival_score": 96,
+          "rejected_actions": 0,
+          "total_actions": 269
+        }
+      ]
+    },
+    "stochastic": {
+      "games": 16,
+      "wins": 1,
+      "win_rate": 0.0625,
+      "mean_rl_score": 65.6,
+      "mean_rival_score": 112.8,
+      "mean_score_margin": -47.1,
+      "score_ratio": 0.582,
+      "mean_total_actions": 386.4,
+      "top_actions": [
+        [
+          "move",
+          2856
+        ],
+        [
+          "fortify",
+          919
+        ],
+        [
+          "end_turn",
+          800
+        ],
+        [
+          "slot_policy",
+          241
+        ],
+        [
+          "produce",
+          236
+        ],
+        [
+          "unslot_policy",
+          222
+        ],
+        [
+          "buy_plot",
+          143
+        ],
+        [
+          "demand_gold",
+          127
+        ]
+      ],
+      "elapsed_s": 12.3,
+      "records": [
+        {
+          "seed": 1001,
+          "rl_seat": 0,
+          "turn": 50,
+          "rl_won": false,
+          "rl_alive": true,
+          "rl_score": 67,
+          "rival_score": 131,
+          "rejected_actions": 0,
+          "total_actions": 279
+        },
+        {
+          "seed": 1002,
+          "rl_seat": 0,
+          "turn": 50,
+          "rl_won": false,
+          "rl_alive": true,
+          "rl_score": 117,
+          "rival_score": 128,
+          "rejected_actions": 0,
+          "total_actions": 343
+        },
+        {
+          "seed": 1003,
+          "rl_seat": 0,
+          "turn": 50,
+          "rl_won": false,
+          "rl_alive": true,
+          "rl_score": 45,
+          "rival_score": 98,
+          "rejected_actions": 0,
+          "total_actions": 242
+        },
+        {
+          "seed": 1004,
+          "rl_seat": 0,
+          "turn": 50,
+          "rl_won": false,
+          "rl_alive": true,
+          "rl_score": 71,
+          "rival_score": 107,
+          "rejected_actions": 0,
+          "total_actions": 349
+        },
+        {
+          "seed": 1005,
+          "rl_seat": 0,
+          "turn": 50,
+          "rl_won": false,
+          "rl_alive": true,
+          "rl_score": 69,
+          "rival_score": 104,
+          "rejected_actions": 0,
+          "total_actions": 398
+        },
+        {
+          "seed": 1006,
+          "rl_seat": 0,
+          "turn": 50,
+          "rl_won": true,
+          "rl_alive": true,
+          "rl_score": 83,
+          "rival_score": 69,
+          "rejected_actions": 0,
+          "total_actions": 516
+        },
+        {
+          "seed": 1007,
+          "rl_seat": 0,
+          "turn": 50,
+          "rl_won": false,
+          "rl_alive": true,
+          "rl_score": 47,
+          "rival_score": 119,
+          "rejected_actions": 1,
+          "total_actions": 481
+        },
+        {
+          "seed": 1008,
+          "rl_seat": 0,
+          "turn": 50,
+          "rl_won": false,
+          "rl_alive": true,
+          "rl_score": 74,
+          "rival_score": 116,
+          "rejected_actions": 0,
+          "total_actions": 447
+        },
+        {
+          "seed": 1001,
+          "rl_seat": 1,
+          "turn": 50,
+          "rl_won": false,
+          "rl_alive": true,
+          "rl_score": 55,
+          "rival_score": 94,
+          "rejected_actions": 0,
+          "total_actions": 472
+        },
+        {
+          "seed": 1002,
+          "rl_seat": 1,
+          "turn": 50,
+          "rl_won": false,
+          "rl_alive": true,
+          "rl_score": 61,
+          "rival_score": 134,
+          "rejected_actions": 0,
+          "total_actions": 271
+        },
+        {
+          "seed": 1003,
+          "rl_seat": 1,
+          "turn": 50,
+          "rl_won": false,
+          "rl_alive": true,
+          "rl_score": 44,
+          "rival_score": 117,
+          "rejected_actions": 0,
+          "total_actions": 452
+        },
+        {
+          "seed": 1004,
+          "rl_seat": 1,
+          "turn": 50,
+          "rl_won": false,
+          "rl_alive": true,
+          "rl_score": 65,
+          "rival_score": 107,
+          "rejected_actions": 0,
+          "total_actions": 252
+        },
+        {
+          "seed": 1005,
+          "rl_seat": 1,
+          "turn": 50,
+          "rl_won": false,
+          "rl_alive": true,
+          "rl_score": 55,
+          "rival_score": 155,
+          "rejected_actions": 0,
+          "total_actions": 438
+        },
+        {
+          "seed": 1006,
+          "rl_seat": 1,
+          "turn": 50,
+          "rl_won": false,
+          "rl_alive": true,
+          "rl_score": 82,
+          "rival_score": 137,
+          "rejected_actions": 0,
+          "total_actions": 352
+        },
+        {
+          "seed": 1007,
+          "rl_seat": 1,
+          "turn": 50,
+          "rl_won": false,
+          "rl_alive": true,
+          "rl_score": 57,
+          "rival_score": 109,
+          "rejected_actions": 0,
+          "total_actions": 288
+        },
+        {
+          "seed": 1008,
+          "rl_seat": 1,
+          "turn": 50,
+          "rl_won": false,
+          "rl_alive": true,
+          "rl_score": 58,
+          "rival_score": 79,
+          "rejected_actions": 0,
+          "total_actions": 603
+        }
+      ]
+    }
+  },
+  {
+    "checkpoint": "checkpoints\\phase1_last.pt",
+    "total_env_steps": 888287,
+    "total_updates": 620,
+    "deterministic": {
+      "games": 16,
+      "wins": 0,
+      "win_rate": 0.0,
+      "mean_rl_score": 25.4,
+      "mean_rival_score": 117.1,
+      "mean_score_margin": -91.7,
+      "score_ratio": 0.217,
+      "mean_total_actions": 298.9,
+      "top_actions": [
+        [
+          "move",
+          2818
+        ],
+        [
+          "end_turn",
+          800
+        ],
+        [
+          "fortify",
+          344
+        ],
+        [
+          "produce",
+          174
+        ],
+        [
+          "demand_gold",
+          147
+        ],
+        [
+          "buy_plot",
+          113
+        ],
+        [
+          "research",
+          110
+        ],
+        [
+          "ranged",
+          68
+        ]
+      ],
+      "elapsed_s": 9.25,
+      "records": [
+        {
+          "seed": 1001,
+          "rl_seat": 0,
+          "turn": 50,
+          "rl_won": false,
+          "rl_alive": true,
+          "rl_score": 26,
+          "rival_score": 105,
+          "rejected_actions": 0,
+          "total_actions": 262
+        },
+        {
+          "seed": 1002,
+          "rl_seat": 0,
+          "turn": 50,
+          "rl_won": false,
+          "rl_alive": true,
+          "rl_score": 31,
+          "rival_score": 133,
+          "rejected_actions": 0,
+          "total_actions": 334
+        },
+        {
+          "seed": 1003,
+          "rl_seat": 0,
+          "turn": 50,
+          "rl_won": false,
+          "rl_alive": true,
+          "rl_score": 24,
+          "rival_score": 109,
+          "rejected_actions": 0,
+          "total_actions": 212
+        },
+        {
+          "seed": 1004,
+          "rl_seat": 0,
+          "turn": 50,
+          "rl_won": false,
+          "rl_alive": true,
+          "rl_score": 23,
+          "rival_score": 101,
+          "rejected_actions": 0,
+          "total_actions": 404
+        },
+        {
+          "seed": 1005,
+          "rl_seat": 0,
+          "turn": 50,
+          "rl_won": false,
+          "rl_alive": true,
+          "rl_score": 22,
+          "rival_score": 95,
+          "rejected_actions": 0,
+          "total_actions": 335
+        },
+        {
+          "seed": 1006,
+          "rl_seat": 0,
+          "turn": 50,
+          "rl_won": false,
+          "rl_alive": true,
+          "rl_score": 25,
+          "rival_score": 83,
+          "rejected_actions": 0,
+          "total_actions": 254
+        },
+        {
+          "seed": 1007,
+          "rl_seat": 0,
+          "turn": 50,
+          "rl_won": false,
+          "rl_alive": true,
+          "rl_score": 24,
+          "rival_score": 107,
+          "rejected_actions": 0,
+          "total_actions": 366
+        },
+        {
+          "seed": 1008,
+          "rl_seat": 0,
+          "turn": 50,
+          "rl_won": false,
+          "rl_alive": true,
+          "rl_score": 24,
+          "rival_score": 129,
+          "rejected_actions": 0,
+          "total_actions": 207
+        },
+        {
+          "seed": 1001,
+          "rl_seat": 1,
+          "turn": 50,
+          "rl_won": false,
+          "rl_alive": true,
+          "rl_score": 21,
+          "rival_score": 144,
+          "rejected_actions": 0,
+          "total_actions": 424
+        },
+        {
+          "seed": 1002,
+          "rl_seat": 1,
+          "turn": 50,
+          "rl_won": false,
+          "rl_alive": true,
+          "rl_score": 22,
+          "rival_score": 125,
+          "rejected_actions": 0,
+          "total_actions": 281
+        },
+        {
+          "seed": 1003,
+          "rl_seat": 1,
+          "turn": 50,
+          "rl_won": false,
+          "rl_alive": true,
+          "rl_score": 21,
+          "rival_score": 132,
+          "rejected_actions": 0,
+          "total_actions": 284
+        },
+        {
+          "seed": 1004,
+          "rl_seat": 1,
+          "turn": 50,
+          "rl_won": false,
+          "rl_alive": true,
+          "rl_score": 27,
+          "rival_score": 110,
+          "rejected_actions": 0,
+          "total_actions": 318
+        },
+        {
+          "seed": 1005,
+          "rl_seat": 1,
+          "turn": 50,
+          "rl_won": false,
+          "rl_alive": true,
+          "rl_score": 26,
+          "rival_score": 150,
+          "rejected_actions": 0,
+          "total_actions": 296
+        },
+        {
+          "seed": 1006,
+          "rl_seat": 1,
+          "turn": 50,
+          "rl_won": false,
+          "rl_alive": true,
+          "rl_score": 31,
+          "rival_score": 160,
+          "rejected_actions": 0,
+          "total_actions": 338
+        },
+        {
+          "seed": 1007,
+          "rl_seat": 1,
+          "turn": 50,
+          "rl_won": false,
+          "rl_alive": true,
+          "rl_score": 25,
+          "rival_score": 98,
+          "rejected_actions": 0,
+          "total_actions": 232
+        },
+        {
+          "seed": 1008,
+          "rl_seat": 1,
+          "turn": 50,
+          "rl_won": false,
+          "rl_alive": true,
+          "rl_score": 34,
+          "rival_score": 92,
+          "rejected_actions": 0,
+          "total_actions": 235
+        }
+      ]
+    },
+    "stochastic": {
+      "games": 16,
+      "wins": 1,
+      "win_rate": 0.0625,
+      "mean_rl_score": 69.4,
+      "mean_rival_score": 113.7,
+      "mean_score_margin": -44.3,
+      "score_ratio": 0.61,
+      "mean_total_actions": 314.0,
+      "top_actions": [
+        [
+          "move",
+          2489
+        ],
+        [
+          "end_turn",
+          800
+        ],
+        [
+          "fortify",
+          433
+        ],
+        [
+          "slot_policy",
+          192
+        ],
+        [
+          "produce",
+          185
+        ],
+        [
+          "unslot_policy",
+          163
+        ],
+        [
+          "buy_plot",
+          134
+        ],
+        [
+          "demand_gold",
+          119
+        ]
+      ],
+      "elapsed_s": 9.8,
+      "records": [
+        {
+          "seed": 1001,
+          "rl_seat": 0,
+          "turn": 50,
+          "rl_won": false,
+          "rl_alive": true,
+          "rl_score": 79,
+          "rival_score": 126,
+          "rejected_actions": 0,
+          "total_actions": 369
+        },
+        {
+          "seed": 1002,
+          "rl_seat": 0,
+          "turn": 50,
+          "rl_won": false,
+          "rl_alive": true,
+          "rl_score": 99,
+          "rival_score": 133,
+          "rejected_actions": 0,
+          "total_actions": 318
+        },
+        {
+          "seed": 1003,
+          "rl_seat": 0,
+          "turn": 50,
+          "rl_won": false,
+          "rl_alive": true,
+          "rl_score": 61,
+          "rival_score": 111,
+          "rejected_actions": 0,
+          "total_actions": 295
+        },
+        {
+          "seed": 1004,
+          "rl_seat": 0,
+          "turn": 50,
+          "rl_won": false,
+          "rl_alive": true,
+          "rl_score": 90,
+          "rival_score": 107,
+          "rejected_actions": 0,
+          "total_actions": 320
+        },
+        {
+          "seed": 1005,
+          "rl_seat": 0,
+          "turn": 50,
+          "rl_won": false,
+          "rl_alive": true,
+          "rl_score": 76,
+          "rival_score": 94,
+          "rejected_actions": 0,
+          "total_actions": 292
+        },
+        {
+          "seed": 1006,
+          "rl_seat": 0,
+          "turn": 50,
+          "rl_won": true,
+          "rl_alive": true,
+          "rl_score": 102,
+          "rival_score": 77,
+          "rejected_actions": 0,
+          "total_actions": 362
+        },
+        {
+          "seed": 1007,
+          "rl_seat": 0,
+          "turn": 50,
+          "rl_won": false,
+          "rl_alive": true,
+          "rl_score": 40,
+          "rival_score": 113,
+          "rejected_actions": 0,
+          "total_actions": 528
+        },
+        {
+          "seed": 1008,
+          "rl_seat": 0,
+          "turn": 50,
+          "rl_won": false,
+          "rl_alive": true,
+          "rl_score": 69,
+          "rival_score": 129,
+          "rejected_actions": 0,
+          "total_actions": 320
+        },
+        {
+          "seed": 1001,
+          "rl_seat": 1,
+          "turn": 50,
+          "rl_won": false,
+          "rl_alive": true,
+          "rl_score": 52,
+          "rival_score": 116,
+          "rejected_actions": 0,
+          "total_actions": 297
+        },
+        {
+          "seed": 1002,
+          "rl_seat": 1,
+          "turn": 50,
+          "rl_won": false,
+          "rl_alive": true,
+          "rl_score": 56,
+          "rival_score": 132,
+          "rejected_actions": 0,
+          "total_actions": 227
+        },
+        {
+          "seed": 1003,
+          "rl_seat": 1,
+          "turn": 50,
+          "rl_won": false,
+          "rl_alive": true,
+          "rl_score": 87,
+          "rival_score": 124,
+          "rejected_actions": 0,
+          "total_actions": 246
+        },
+        {
+          "seed": 1004,
+          "rl_seat": 1,
+          "turn": 50,
+          "rl_won": false,
+          "rl_alive": true,
+          "rl_score": 48,
+          "rival_score": 78,
+          "rejected_actions": 0,
+          "total_actions": 357
+        },
+        {
+          "seed": 1005,
+          "rl_seat": 1,
+          "turn": 50,
+          "rl_won": false,
+          "rl_alive": true,
+          "rl_score": 45,
+          "rival_score": 152,
+          "rejected_actions": 0,
+          "total_actions": 232
+        },
+        {
+          "seed": 1006,
+          "rl_seat": 1,
+          "turn": 50,
+          "rl_won": false,
+          "rl_alive": true,
+          "rl_score": 68,
+          "rival_score": 130,
+          "rejected_actions": 0,
+          "total_actions": 361
+        },
+        {
+          "seed": 1007,
+          "rl_seat": 1,
+          "turn": 50,
+          "rl_won": false,
+          "rl_alive": true,
+          "rl_score": 59,
+          "rival_score": 98,
+          "rejected_actions": 0,
+          "total_actions": 317
+        },
+        {
+          "seed": 1008,
+          "rl_seat": 1,
+          "turn": 50,
+          "rl_won": false,
+          "rl_alive": true,
+          "rl_score": 79,
+          "rival_score": 99,
+          "rejected_actions": 0,
+          "total_actions": 183
+        }
+      ]
+    }
+  }
+]

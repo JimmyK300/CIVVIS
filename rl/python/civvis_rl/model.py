@@ -62,14 +62,18 @@ _POLICY_KINDS = frozenset(
 )
 
 
+_PRODUCE_KIND = KIND_TO_INDEX.get("produce", -1)
+
+
 class TurnCycleGuard:
     """Prevents pure same-turn undo/re-select loops (e.g. link<->unlink or
-    re-changing city production 30 times in the same turn) without encoding
-    any strategic heuristics. Every action remains legal the first time each
-    turn, and `end_turn` is never masked."""
+    re-changing city production 30 times in the same turn) and busy-city
+    production thrashing without encoding any strategic heuristics. Every
+    action remains legal when a city is idle, and `end_turn` is never masked."""
 
-    def __init__(self, num_envs: int):
+    def __init__(self, num_envs: int, mask_busy_city_produce: bool = True):
         self.num_envs = num_envs
+        self.mask_busy_city_produce = mask_busy_city_produce
         self._last_turn = [-1] * num_envs
         self._seen: List[set[Tuple[int, int]]] = [set() for _ in range(num_envs)]
 
@@ -77,23 +81,42 @@ class TurnCycleGuard:
         self._last_turn[env_idx] = -1
         self._seen[env_idx].clear()
 
-    def filter_legal(self, env_idx: int, turn: int, legal: Dict[str, Any]) -> Dict[str, Any]:
+    def filter_legal(
+        self,
+        env_idx: int,
+        turn: int,
+        legal: Dict[str, Any],
+        obs: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
         if turn != self._last_turn[env_idx]:
             self._last_turn[env_idx] = turn
             self._seen[env_idx].clear()
         seen = self._seen[env_idx]
         n = int(legal["count"])
-        if n <= 1 or not seen:
+        if n <= 1:
+            return legal
+
+        busy_cities: set[int] = set()
+        if self.mask_busy_city_produce and obs is not None:
+            c_ids = obs.get("city_ids")
+            c_feats = obs.get("city_features")
+            if c_ids is not None and c_feats is not None and len(c_ids) > 0:
+                for j in range(len(c_ids)):
+                    if float(c_feats[j, 7]) > 0.5:
+                        busy_cities.add(int(c_ids[j]))
+
+        if not seen and not busy_cities:
             return legal
         kinds = legal["kinds"]
         eids = legal["entity_ids"]
         keep = np.ones(n, dtype=np.bool_)
         for i in range(n):
             k = int(kinds[i])
-            if k in _SAME_TURN_ONCE_KINDS:
-                key = (k, int(eids[i]))
-                if key in seen:
-                    keep[i] = False
+            eid = int(eids[i])
+            if k == _PRODUCE_KIND and eid in busy_cities:
+                keep[i] = False
+            elif k in _SAME_TURN_ONCE_KINDS and (k, eid) in seen:
+                keep[i] = False
         if keep.all() or not keep.any():
             return legal
         idx = np.flatnonzero(keep)

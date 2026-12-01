@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 import json
 import math
 from pathlib import Path
@@ -40,6 +41,43 @@ from civvis_rl.ppo import (
 
 
 CANONICAL_EVAL_SEEDS = [1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008]
+
+
+class _BalancedSeatVecEnv:
+    """Runs half the parallel envs on `rl_seat=0` and half on `rl_seat=1`
+    concurrently so the policy trains symmetrically on both simultaneous seats."""
+
+    def __init__(self, base_cfg: EnvConfig, num_envs: int, seeds: List[int]):
+        n0 = num_envs // 2
+        n1 = num_envs - n0
+        cfg0 = EnvConfig(**{**base_cfg.__dict__, "rl_seat": 0})
+        cfg1 = EnvConfig(**{**base_cfg.__dict__, "rl_seat": 1})
+        self.n0 = n0
+        self.vec0 = cfg0.make_vec_env(num_envs=n0, seeds=seeds[:n0])
+        self.vec1 = cfg1.make_vec_env(num_envs=n1, seeds=seeds[n0:])
+        self._pool = ThreadPoolExecutor(max_workers=2)
+
+    def observe_all(self):
+        f0 = self._pool.submit(self.vec0.observe_all)
+        f1 = self._pool.submit(self.vec1.observe_all)
+        return f0.result() + f1.result()
+
+    def legal_actions_all(self, include_features: bool = True):
+        f0 = self._pool.submit(self.vec0.legal_actions_all, include_features)
+        f1 = self._pool.submit(self.vec1.legal_actions_all, include_features)
+        return f0.result() + f1.result()
+
+    def step_or_reset_all(self, actions: List[int], next_seeds: List[int]):
+        f0 = self._pool.submit(
+            self.vec0.step_or_reset_all, actions[: self.n0], next_seeds[: self.n0]
+        )
+        f1 = self._pool.submit(
+            self.vec1.step_or_reset_all, actions[self.n0 :], next_seeds[self.n0 :]
+        )
+        return f0.result() + f1.result()
+
+    def close(self):
+        self._pool.shutdown(wait=False)
 
 
 @torch.no_grad()
@@ -145,18 +183,25 @@ def main():
     parser.add_argument("--updates", type=int, default=60)
     parser.add_argument("--horizon-turns", type=int, default=50)
     parser.add_argument("--opponent", type=str, default="stock")
+    parser.add_argument("--eval-opponent", type=str, default="stock")
+    parser.add_argument("--balanced-seats", action="store_true", help="Split parallel envs 50/50 across rl_seat=0 and rl_seat=1")
     parser.add_argument("--turn-structure", type=str, default="simultaneous")
     parser.add_argument("--city-states", type=int, default=2)
     parser.add_argument("--max-actions-per-turn", type=int, default=48)
     parser.add_argument("--lr", type=float, default=3e-4)
-    parser.add_argument("--ent-coef", type=float, default=0.015)
+    parser.add_argument("--gamma", type=float, default=0.996)
+    parser.add_argument("--gae-lambda", type=float, default=0.95)
+    parser.add_argument("--ent-coef", type=float, default=0.012)
+    parser.add_argument("--ent-coef-end", type=float, default=0.002)
     parser.add_argument("--ppo-epochs", type=int, default=3)
     parser.add_argument("--minibatch-steps", type=int, default=32)
     parser.add_argument("--eval-every", type=int, default=15)
+    parser.add_argument("--max-wall-minutes", type=float, default=None, help="Optional wall-clock budget in minutes (stops gracefully)")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--device", type=str, default="auto")
     parser.add_argument("--resume", type=str, default=None, help="Path to checkpoint .pt to resume from")
     parser.add_argument("--checkpoint-dir", type=str, default="checkpoints")
+    parser.add_argument("--checkpoint-prefix", type=str, default="phase1")
     parser.add_argument("--output", type=str, default="results/phase1_run.json")
     args = parser.parse_args()
 
@@ -179,6 +224,8 @@ def main():
 
     ppo_cfg = PPOConfig(
         lr=args.lr,
+        gamma=args.gamma,
+        gae_lambda=args.gae_lambda,
         ent_coef=args.ent_coef,
         ppo_epochs=args.ppo_epochs,
         minibatch_steps=args.minibatch_steps,
@@ -217,29 +264,36 @@ def main():
         max_actions_per_turn=args.max_actions_per_turn,
         include_action_features=True,
     )
-    vec = train_cfg.make_vec_env(num_envs=args.num_envs, seeds=init_seeds)
+    if args.balanced_seats and args.num_envs >= 2:
+        vec = _BalancedSeatVecEnv(train_cfg, num_envs=args.num_envs, seeds=init_seeds)
+    else:
+        vec = train_cfg.make_vec_env(num_envs=args.num_envs, seeds=init_seeds)
 
     ckpt_dir = Path(args.checkpoint_dir)
     ckpt_dir.mkdir(parents=True, exist_ok=True)
+    best_ckpt_path = ckpt_dir / f"{args.checkpoint_prefix}_best.pt"
+    last_ckpt_path = ckpt_dir / f"{args.checkpoint_prefix}_last.pt"
 
     history: List[Dict[str, Any]] = []
     eval_history: List[Dict[str, Any]] = []
     best_eval_score = -1e9
 
-    # Baseline update-0 held-out eval (untrained network)
+    # Baseline update-0 held-out eval against canonical eval opponent
     ev0 = evaluate_on_canonical_suite(
         model,
         device=device,
-        opponent_ai=args.opponent,
+        opponent_ai=args.eval_opponent,
         horizon_turns=args.horizon_turns,
         turn_structure=args.turn_structure,
         city_states=args.city_states,
         max_actions_per_turn=args.max_actions_per_turn,
         deterministic=False,
     )
-    eval_history.append({"update": 0, "env_steps": 0, **{k: v for k, v in ev0.items() if k != "records"}})
+    eval_history.append(
+        {"update": start_update, "env_steps": trainer.total_env_steps, **{k: v for k, v in ev0.items() if k != "records"}}
+    )
     print(
-        f"[Eval u=  0] win={ev0['win_rate']*100:5.1f}% | "
+        f"[Eval u={start_update:4d} vs {args.eval_opponent}] win={ev0['win_rate']*100:5.1f}% | "
         f"score={ev0['mean_rl_score']:5.1f} vs {ev0['mean_rival_score']:5.1f} "
         f"(ratio={ev0['score_ratio']:.2f}) | acts={ev0['mean_total_actions']:.0f} | {ev0['elapsed_s']:.1f}s"
     )
@@ -256,10 +310,17 @@ def main():
     t_start = time.perf_counter()
 
     for update in range(1, args.updates + 1):
-        # Linear LR annealing down to 10% of initial LR
-        frac = 1.0 - 0.9 * ((update - 1) / max(args.updates - 1, 1))
+        # Linear LR and entropy annealing (tracks wall-clock progress when --max-wall-minutes is set)
+        step_progress = (update - 1) / max(args.updates - 1, 1)
+        if args.max_wall_minutes is not None and args.max_wall_minutes > 0:
+            time_progress = (time.perf_counter() - t_start) / (args.max_wall_minutes * 60.0)
+            progress = min(1.0, max(step_progress, time_progress))
+        else:
+            progress = step_progress
+        frac = 1.0 - 0.9 * progress
         for pg in trainer.optimizer.param_groups:
             pg["lr"] = args.lr * frac
+        trainer.cfg.ent_coef = args.ent_coef + (args.ent_coef_end - args.ent_coef) * progress
 
         t_roll0 = time.perf_counter()
         model.eval()
@@ -272,7 +333,7 @@ def main():
         for _step in range(args.rollout_steps):
             raw_legals = vec.legal_actions_all(include_features=True)
             legals = [
-                guard.filter_legal(i, int(obs[i]["turn"]), raw_legals[i])
+                guard.filter_legal(i, int(obs[i]["turn"]), raw_legals[i], obs[i])
                 for i in range(args.num_envs)
             ]
             batch_cpu = collate_decisions(obs, legals)
@@ -366,25 +427,32 @@ def main():
         }
         history.append(row)
 
-        if update == 1 or update % 5 == 0 or update == args.updates:
+        if update == 1 or update % 10 == 0 or update == args.updates:
             sc_str = (
                 f"{mean_ep_rl:5.1f}/{mean_ep_rv:5.1f} (n={len(ep_scores_rl):2d})"
                 if ep_scores_rl
                 else "  ---/--- (n= 0)"
             )
             print(
-                f"[u={update:3d}/{args.updates}] steps={trainer.total_env_steps:7d} | "
+                f"[u={start_update+update:4d}/{start_update+args.updates}] steps={trainer.total_env_steps:7d} | "
                 f"roll={roll_s:4.1f}s upd={upd_s:4.1f}s ({sps:5.0f} sps) | "
                 f"score={sc_str} | ret={mean_ep_ret:5.2f} | "
                 f"pg={metrics['pg_loss']:+.3f} vf={metrics['vf_loss']:.3f} "
                 f"ent={metrics['entropy']:.2f} kl={metrics['approx_kl']:.4f}"
             )
 
-        if update % args.eval_every == 0 or update == args.updates:
+        wall_elapsed = time.perf_counter() - t_start
+        time_budget_hit = (
+            args.max_wall_minutes is not None
+            and wall_elapsed >= args.max_wall_minutes * 60.0
+        )
+        is_last = (update == args.updates) or time_budget_hit
+
+        if update % args.eval_every == 0 or is_last:
             ev_det = evaluate_on_canonical_suite(
                 model,
                 device=device,
-                opponent_ai=args.opponent,
+                opponent_ai=args.eval_opponent,
                 horizon_turns=args.horizon_turns,
                 turn_structure=args.turn_structure,
                 city_states=args.city_states,
@@ -394,28 +462,29 @@ def main():
             ev_sto = evaluate_on_canonical_suite(
                 model,
                 device=device,
-                opponent_ai=args.opponent,
+                opponent_ai=args.eval_opponent,
                 horizon_turns=args.horizon_turns,
                 turn_structure=args.turn_structure,
                 city_states=args.city_states,
                 max_actions_per_turn=args.max_actions_per_turn,
                 deterministic=False,
             )
+            global_u = start_update + update
             eval_entry = {
-                "update": update,
+                "update": global_u,
                 "env_steps": trainer.total_env_steps,
                 "deterministic": {k: v for k, v in ev_det.items() if k != "records"},
                 "stochastic": {k: v for k, v in ev_sto.items() if k != "records"},
             }
             eval_history.append(eval_entry)
             print(
-                f"  >>> [Eval u={update:3d} DET] win={ev_det['win_rate']*100:5.1f}% | "
+                f"  >>> [Eval u={global_u:4d} DET vs {args.eval_opponent}] win={ev_det['win_rate']*100:5.1f}% | "
                 f"score={ev_det['mean_rl_score']:5.1f} vs {ev_det['mean_rival_score']:5.1f} "
                 f"(ratio={ev_det['score_ratio']:.2f}) | acts={ev_det['mean_total_actions']:.0f} | "
                 f"top={ev_det['top_actions'][:5]}"
             )
             print(
-                f"  >>> [Eval u={update:3d} STO] win={ev_sto['win_rate']*100:5.1f}% | "
+                f"  >>> [Eval u={global_u:4d} STO vs {args.eval_opponent}] win={ev_sto['win_rate']*100:5.1f}% | "
                 f"score={ev_sto['mean_rl_score']:5.1f} vs {ev_sto['mean_rival_score']:5.1f} "
                 f"(ratio={ev_sto['score_ratio']:.2f}) | acts={ev_sto['mean_total_actions']:.0f}"
             )
@@ -423,11 +492,19 @@ def main():
             if best_cand > best_eval_score:
                 best_eval_score = best_cand
                 trainer.save_checkpoint(
-                    ckpt_dir / "phase1_best.pt",
-                    extra={"update": update, "eval_det": ev_det, "eval_sto": ev_sto},
+                    best_ckpt_path,
+                    extra={"update": global_u, "eval_det": ev_det, "eval_sto": ev_sto},
                 )
 
-    trainer.save_checkpoint(ckpt_dir / "phase1_last.pt", extra={"update": args.updates})
+        if time_budget_hit:
+            print(
+                f"Reached wall-clock budget ({args.max_wall_minutes:.1f} min) at update {start_update + update}; stopping gracefully."
+            )
+            break
+
+    trainer.save_checkpoint(last_ckpt_path, extra={"update": trainer.total_updates})
+    if hasattr(vec, "close"):
+        vec.close()
     total_wall_s = time.perf_counter() - t_start
 
     out = {
