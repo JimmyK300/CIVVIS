@@ -402,6 +402,7 @@ def main():
     parser.add_argument("--teacher", type=str, default="moonshot")
     parser.add_argument("--run-tag", type=str, default="", help="Optional tag inserted in checkpoint/result prefixes, e.g. 'v2'")
     parser.add_argument("--arm1-minutes", type=float, default=240.0)
+    parser.add_argument("--arm1-lr-minutes", type=float, default=None, help="Total wall-clock LR schedule duration for Arm 1 (defaults to --arm1-minutes)")
     parser.add_argument("--arm2-minutes", type=float, default=180.0)
     parser.add_argument("--stale-seconds", type=float, default=300.0)
     parser.add_argument("--log-file", type=str, default=None)
@@ -563,17 +564,18 @@ def main():
         )
 
         # Stage 1: Arm 1 (1.86M with choice embeddings)
+        arm1_lr_min = args.arm1_lr_minutes if args.arm1_lr_minutes is not None else args.arm1_minutes
         sup.run_training_stage(
             name=f"ARM1{tag.upper()}_{args.teacher}",
             base_args=[
                 "--expert", args.teacher,
                 "--horizon-turns", "100",
-                "--wave-episodes", "2",
-                "--num-workers", "2",
+                "--wave-episodes", "4",
+                "--num-workers", "4",
                 "--batch-size", "128",
                 "--lr", "1e-3",
                 "--lr-min", "1e-4",
-                "--lr-schedule-minutes", str(args.arm1_minutes),
+                "--lr-schedule-minutes", str(arm1_lr_min),
                 "--checkpoint-every-minutes", "10",
                 "--eval-every-minutes", "30",
                 "--val-num-seeds", "32",
@@ -585,7 +587,7 @@ def main():
             ],
             last_ckpt=RL_DIR / "checkpoints" / f"{arm1_prefix}_last.pt",
             hard_wall_minutes=args.arm1_minutes + 15.0,
-            wave_episodes=2,
+            wave_episodes=4,
             max_restarts=30,
         )
 
@@ -612,8 +614,8 @@ def main():
                 base_args=[
                     "--expert", args.teacher,
                     "--horizon-turns", "100",
-                    "--wave-episodes", "2",
-                    "--num-workers", "2",
+                    "--wave-episodes", "4",
+                    "--num-workers", "4",
                     "--batch-size", "96",
                     "--lr", "6e-4",
                     "--lr-min", "6e-5",
@@ -635,7 +637,7 @@ def main():
                 ],
                 last_ckpt=RL_DIR / "checkpoints" / f"{arm2_prefix}_last.pt",
                 hard_wall_minutes=args.arm2_minutes + 15.0,
-                wave_episodes=2,
+                wave_episodes=4,
                 max_restarts=30,
             )
 

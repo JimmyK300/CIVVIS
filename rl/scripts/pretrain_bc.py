@@ -216,7 +216,7 @@ def _train_on_wave_once(
     scaler: torch.amp.GradScaler,
     rng: np.random.Generator,
     max_grad_norm: float,
-    elapsed_train_s: float,
+    base_wall_s: float,
     total_schedule_s: float,
     lr_max: float,
     lr_min: float,
@@ -237,13 +237,19 @@ def _train_on_wave_once(
     acc_sum = 0.0
     ent_sum = 0.0
     seen = 0
+    t_pass_start = time.perf_counter()
 
     for start in range(0, n_full, batch_size):
         idxs = order[start : start + batch_size]
         bsz = len(idxs)
 
         lr_now = _compute_lr(
-            elapsed_train_s, total_schedule_s, lr_max, lr_min, warmup_steps, global_step
+            base_wall_s + (time.perf_counter() - t_pass_start),
+            total_schedule_s,
+            lr_max,
+            lr_min,
+            warmup_steps,
+            global_step,
         )
         for pg in optimizer.param_groups:
             pg["lr"] = lr_now
@@ -439,6 +445,7 @@ def _run_streaming_bc(args: argparse.Namespace, log) -> None:
     total_matched = 0
     total_unmatched = 0
     prior_train_s = 0.0
+    prior_wall_s = 0.0
     best_val_metric = -1.0
     val_history: List[Dict[str, Any]] = []
     abandoned_log: List[Dict[str, Any]] = []
@@ -490,6 +497,7 @@ def _run_streaming_bc(args: argparse.Namespace, log) -> None:
         total_matched = int(st.get("total_matched", 0))
         total_unmatched = int(st.get("total_unmatched", 0))
         prior_train_s = float(st.get("elapsed_train_s", 0.0))
+        prior_wall_s = float(st.get("elapsed_wall_s", prior_train_s))
         best_val_metric = float(st.get("best_val_metric", -1.0))
         val_history = list(st.get("val_history", []))
         abandoned_log = list(st.get("abandoned_log", []))
@@ -499,7 +507,7 @@ def _run_streaming_bc(args: argparse.Namespace, log) -> None:
             log(f"Skipping {args.skip_seeds} seeds on recovery: next_seed {old_seed} -> {next_seed}")
         log(
             f"Resumed {args.resume} | next_seed={next_seed} | eps={total_episodes} (abandoned={total_abandoned}) | "
-            f"samples={total_samples:,} | steps={total_steps:,} | prior_train={prior_train_s/60:.1f}m | "
+            f"samples={total_samples:,} | steps={total_steps:,} | prior_wall={prior_wall_s/60:.1f}m prior_train={prior_train_s/60:.1f}m | "
             f"best_val_sim={best_val_metric:.2f}"
         )
     elif args.skip_seeds > 0:
@@ -551,7 +559,11 @@ def _run_streaming_bc(args: argparse.Namespace, log) -> None:
         f"select_by={metric_key} | rss={get_rss_mb():.0f}MB"
     )
 
-    def _build_ckpt(elapsed_train_s: float, extra: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    def _build_ckpt(
+        elapsed_train_s: float,
+        elapsed_wall_s: float,
+        extra: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
         return {
             "model_state": model.state_dict(),
             "optimizer_state": optimizer.state_dict(),
@@ -585,6 +597,7 @@ def _run_streaming_bc(args: argparse.Namespace, log) -> None:
                 "total_matched": total_matched,
                 "total_unmatched": total_unmatched,
                 "elapsed_train_s": elapsed_train_s,
+                "elapsed_wall_s": elapsed_wall_s,
                 "best_val_metric": best_val_metric,
                 "metric_key": metric_key,
                 "val_history": val_history,
@@ -702,7 +715,7 @@ def _run_streaming_bc(args: argparse.Namespace, log) -> None:
                 scaler=scaler,
                 rng=rng,
                 max_grad_norm=args.max_grad_norm,
-                elapsed_train_s=prior_train_s + train_s_this_run,
+                base_wall_s=prior_wall_s + (t_tr0 - t_run_start),
                 total_schedule_s=lr_sched_s,
                 lr_max=args.lr,
                 lr_min=args.lr_min,
@@ -732,7 +745,10 @@ def _run_streaming_bc(args: argparse.Namespace, log) -> None:
 
             # Testing hook for Step 3 injected-stall verification
             if args.inject_stall_wave > 0 and waves_done == args.inject_stall_wave:
-                _atomic_torch_save(_build_ckpt(prior_train_s + train_s_this_run), last_ckpt_path)
+                _atomic_torch_save(
+                    _build_ckpt(prior_train_s + train_s_this_run, prior_wall_s + (time.perf_counter() - t_run_start)),
+                    last_ckpt_path,
+                )
                 log(f"INJECTED STALL AT wave={waves_done} (next_seed={next_seed}) — sleeping forever without heartbeat!")
                 while True:
                     time.sleep(60.0)
@@ -780,8 +796,8 @@ def _run_streaming_bc(args: argparse.Namespace, log) -> None:
 
             # Independent 10-minute durable checkpoint save
             if wall_elapsed >= next_ckpt_at:
-                _atomic_torch_save(_build_ckpt(prior_train_s + train_s_this_run), last_ckpt_path)
-                _save_report(wall_elapsed, prior_train_s + train_s_this_run)
+                _atomic_torch_save(_build_ckpt(prior_train_s + train_s_this_run, prior_wall_s + wall_elapsed), last_ckpt_path)
+                _save_report(prior_wall_s + wall_elapsed, prior_train_s + train_s_this_run)
                 log(
                     f"  [ckpt] Saved {last_ckpt_path.name} at t={wall_elapsed/60:.1f}m "
                     f"(eps={total_episodes}, samples={total_samples:,}, next_seed={next_seed}, rss={get_rss_mb():.0f}MB)"
@@ -808,7 +824,7 @@ def _run_streaming_bc(args: argparse.Namespace, log) -> None:
                 if device.type == "cuda":
                     torch.cuda.empty_cache()
 
-                _atomic_torch_save(_build_ckpt(prior_train_s + train_s_this_run), last_ckpt_path)
+                _atomic_torch_save(_build_ckpt(prior_train_s + train_s_this_run, prior_wall_s + (time.perf_counter() - t_run_start)), last_ckpt_path)
                 log(f"  --- Validation on {len(val_seeds)*2} games (seeds 1001..{1000+len(val_seeds)}, batch_envs={args.eval_batch_envs}) ---")
                 ev_sto, ev_det = _run_validation(
                     model=model,
@@ -853,16 +869,24 @@ def _run_streaming_bc(args: argparse.Namespace, log) -> None:
                 )
 
                 cand_metric = float(ev_sto[metric_key])
+                post_val_wall = time.perf_counter() - t_run_start
                 if cand_metric > best_val_metric:
                     best_val_metric = cand_metric
                     _atomic_torch_save(
-                        _build_ckpt(prior_train_s + train_s_this_run, extra={"val_entry": val_entry}),
+                        _build_ckpt(
+                            prior_train_s + train_s_this_run,
+                            prior_wall_s + post_val_wall,
+                            extra={"val_entry": val_entry},
+                        ),
                         best_ckpt_path,
                     )
                     log(f"  *** New best validation {metric_key}={best_val_metric:.2f} (sci100={ev_sto['science_t100']:.1f}) saved to {best_ckpt_path}")
 
-                _atomic_torch_save(_build_ckpt(prior_train_s + train_s_this_run), last_ckpt_path)
-                _save_report(time.perf_counter() - t_run_start, prior_train_s + train_s_this_run)
+                _atomic_torch_save(
+                    _build_ckpt(prior_train_s + train_s_this_run, prior_wall_s + post_val_wall),
+                    last_ckpt_path,
+                )
+                _save_report(prior_wall_s + post_val_wall, prior_train_s + train_s_this_run)
                 gc.collect()
                 last_eval_wall_s = time.perf_counter() - t_run_start
                 next_eval_at = last_eval_wall_s + eval_every_s
@@ -894,8 +918,8 @@ def _run_streaming_bc(args: argparse.Namespace, log) -> None:
         del recorder_pool
 
     wall_total = time.perf_counter() - t_run_start
-    _atomic_torch_save(_build_ckpt(prior_train_s + train_s_this_run), last_ckpt_path)
-    _save_report(wall_total, prior_train_s + train_s_this_run)
+    _atomic_torch_save(_build_ckpt(prior_train_s + train_s_this_run, prior_wall_s + wall_total), last_ckpt_path)
+    _save_report(prior_wall_s + wall_total, prior_train_s + train_s_this_run)
     touch_heartbeat("done" if exit_code == 0 else "memory_recycle")
     rss_f, priv_f, peak_priv_f = get_mem_and_peak_mb()
     log(

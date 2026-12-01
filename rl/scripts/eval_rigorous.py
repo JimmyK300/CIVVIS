@@ -236,6 +236,7 @@ def _eval_neural(
     batch_envs: int,
     eval_seed: int,
     heartbeat_cb=None,
+    carry_hidden: bool = True,
 ) -> Dict[str, Any]:
     t0 = time.perf_counter()
     model.eval()
@@ -301,10 +302,12 @@ def _eval_neural(
                 ticks_gpu = torch.tensor(ticks_bool, dtype=torch.bool, device=device)
 
                 batch = collate_decisions(obs_list, filtered, device=device)
+                h_in = hidden if carry_hidden else model.init_hidden(k, device)
                 with torch.amp.autocast("cuda", dtype=torch.float16, enabled=use_amp):
-                    logits, _vals, next_h = model(batch, hidden, turn_tick=ticks_gpu)
+                    logits, _vals, next_h = model(batch, h_in, turn_tick=ticks_gpu)
                 log_probs = segmented_log_softmax(logits, batch.cand_env_idx, k).cpu().numpy()
-                hidden = next_h
+                if carry_hidden:
+                    hidden = next_h
 
                 acts: List[int] = [0] * k
                 offset = 0
@@ -461,6 +464,7 @@ def trace_single_game_opening(
     use_cycle_guard: bool,
     deterministic: bool,
     max_turns: int = 8,
+    carry_hidden: bool = True,
 ) -> List[Dict[str, Any]]:
     """Inspect exact turn-by-turn actions (including repeated move/fortify cycles) on Turns 1..8."""
     cfg = EnvConfig(
@@ -490,8 +494,11 @@ def trace_single_game_opening(
         tick = torch.tensor([int(obs["turn"]) != last_turn], dtype=torch.bool, device=device)
         last_turn = int(obs["turn"])
         batch = collate_decisions([obs], [leg], device=device)
+        h_in = hidden if carry_hidden else model.init_hidden(1, device)
         with torch.amp.autocast("cuda", dtype=torch.float16, enabled=(device.type == "cuda")):
-            logits, _, hidden = model(batch, hidden, turn_tick=tick)
+            logits, _, next_h = model(batch, h_in, turn_tick=tick)
+        if carry_hidden:
+            hidden = next_h
         lp = segmented_log_softmax(logits, batch.cand_env_idx, 1).cpu().numpy()
         local_idx = int(np.argmax(lp)) if deterministic else int(np.random.default_rng(seed).choice(len(lp), p=np.exp(lp) / np.exp(lp).sum()))
         orig_idx = guard.record_action(0, leg, local_idx) if guard else local_idx
@@ -544,6 +551,7 @@ def main():
     parser.add_argument("--eval-seed", type=int, default=777)
     parser.add_argument("--mods", type=str, default=None)
     parser.add_argument("--skip-controls", action="store_true")
+    parser.add_argument("--zero-hidden", action="store_true", help="Reset macro_gru hidden to zeros on every eval step (diagnostic A/B flag)")
     parser.add_argument("--log-file", type=str, default=None, help="Append plain UTF-8 log lines here")
     parser.add_argument("--heartbeat-file", type=str, default=None, help="Optional JSON heartbeat file updated per chunk")
     parser.add_argument("--output", type=str, default="results/eval_rigorous_200g.json")
@@ -652,12 +660,20 @@ def _run_eval_main(args: argparse.Namespace, log, touch_hb) -> None:
                 batch_envs=args.batch_envs,
                 eval_seed=args.eval_seed,
                 heartbeat_cb=touch_hb,
+                carry_hidden=not args.zero_hidden,
             )
             results.append(r)
             _print_row(r, log_fn=log)
 
         traces[f"{stem}_det_guard_seed{seeds[0]}"] = trace_single_game_opening(
-            model, device, seed=seeds[0], opponent_ai=args.opponent, use_cycle_guard=True, deterministic=True, max_turns=8
+            model,
+            device,
+            seed=seeds[0],
+            opponent_ai=args.opponent,
+            use_cycle_guard=True,
+            deterministic=True,
+            max_turns=8,
+            carry_hidden=not args.zero_hidden,
         )
 
     out_path = Path(args.output)
