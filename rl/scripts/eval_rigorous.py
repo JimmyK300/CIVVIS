@@ -24,8 +24,10 @@ from collections import Counter
 import gc
 import json
 import math
+import os
 from pathlib import Path
 import time
+import traceback
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -568,6 +570,17 @@ def main():
         tmp.write_text(json.dumps({"ts": time.time(), "phase": phase}), encoding="utf-8")
         tmp.replace(p)
 
+    try:
+        _run_eval_main(args, log, touch_hb)
+    except Exception:
+        log(f"FATAL UNCAUGHT EXCEPTION in eval_rigorous.py (pid={os.getpid()}):\n{traceback.format_exc()}")
+        raise
+    finally:
+        if log_fp is not None:
+            log_fp.close()
+
+
+def _run_eval_main(args: argparse.Namespace, log, touch_hb) -> None:
     touch_hb("eval:init")
 
     if args.mods:
@@ -663,8 +676,6 @@ def main():
     )
     touch_hb("eval:done")
     log(f"Saved rigorous eval to {out_path.resolve()}")
-    if log_fp is not None:
-        log_fp.close()
 
 
 if __name__ == "__main__":

@@ -28,6 +28,7 @@ import os
 from pathlib import Path
 import sys
 import time
+import traceback
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -403,6 +404,17 @@ def main():
             log_fp.write(line + "\n")
             log_fp.flush()
 
+    try:
+        _run_streaming_bc(args, log)
+    except Exception:
+        log(f"FATAL UNCAUGHT EXCEPTION in pretrain_bc.py (pid={os.getpid()}):\n{traceback.format_exc()}")
+        raise
+    finally:
+        if log_fp is not None:
+            log_fp.close()
+
+
+def _run_streaming_bc(args: argparse.Namespace, log) -> None:
     if args.mods:
         loaded = activate_mods([m.strip() for m in args.mods.split(",") if m.strip()])
         log(f"Activated mods: {loaded}")
@@ -882,8 +894,6 @@ def main():
         f"samples={total_samples:,} | best_val_{metric_key}={best_val_metric:.2f} | "
         f"final_rss={rss_f:.0f}MB final_priv={priv_f:.0f}MB peak_priv={peak_priv_f:.0f}MB | saved {last_ckpt_path}"
     )
-    if log_fp is not None:
-        log_fp.close()
     if exit_code != 0:
         sys.exit(exit_code)
 

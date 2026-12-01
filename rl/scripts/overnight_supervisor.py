@@ -61,6 +61,7 @@ def _read_heartbeat_ts(hb_path: Path) -> Tuple[Optional[float], Dict[str, Any]]:
 class Supervisor:
     def __init__(self, log_path: Path, hb_path: Path, stale_seconds: float):
         self.log_path = log_path
+        self.stderr_path = log_path.with_suffix(".stderr.log")
         self.hb_path = hb_path
         self.stale_seconds = stale_seconds
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -93,9 +94,11 @@ class Supervisor:
         hard_deadline = t_stage_start + hard_wall_minutes * 60.0
         restarts = 0
         skip_seeds_next = 0
+        last_crash_ckpt_mtime: Optional[float] = None
+        same_ckpt_crashes = 0
 
         self.log(
-            f"=== START STAGE: {name} | hard_wall={hard_wall_minutes:.1f}m | stale_limit={self.stale_seconds:.0f}s ==="
+            f"=== START STAGE: {name} | hard_wall={hard_wall_minutes:.1f}m | stale_limit={self.stale_seconds:.0f}s | max_restarts={max_restarts} ==="
         )
 
         while True:
@@ -134,42 +137,59 @@ class Supervisor:
                 except OSError:
                     pass
 
-            proc = subprocess.Popen(
-                cmd,
-                cwd=str(RL_DIR),
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
+            attempt_num = restarts + 1
+            err_fp = open(self.stderr_path, "a", encoding="utf-8", buffering=1)
+            err_fp.write(
+                f"\n=== [{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] START {name} attempt={attempt_num} "
+                f"(resume={last_ckpt.is_file()}, skip_seeds={skip_seeds_next}) ===\n"
             )
-            spawn_t = time.time()
-            self.log(
-                f"Spawned {name} attempt={restarts+1} pid={proc.pid} "
-                f"(resume={last_ckpt.is_file()}, skip_seeds={skip_seeds_next}, soft_budget={soft_budget_min:.1f}m)"
-            )
+            err_fp.flush()
+            try:
+                proc = subprocess.Popen(
+                    cmd,
+                    cwd=str(RL_DIR),
+                    stdout=subprocess.DEVNULL,
+                    stderr=err_fp,
+                )
+                spawn_t = time.time()
+                self.log(
+                    f"Spawned {name} attempt={attempt_num} pid={proc.pid} "
+                    f"(resume={last_ckpt.is_file()}, skip_seeds={skip_seeds_next}, soft_budget={soft_budget_min:.1f}m, stderr={self.stderr_path.name})"
+                )
 
-            stalled = False
-            timed_out = False
-            while proc.poll() is None:
-                now_mono = time.perf_counter()
-                if now_mono >= hard_deadline:
-                    timed_out = True
-                    self.log(f"HARD WALL TIMEOUT on {name} (pid={proc.pid}); terminating tree.")
-                    _kill_tree(proc.pid)
-                    break
+                stalled = False
+                timed_out = False
+                while proc.poll() is None:
+                    now_mono = time.perf_counter()
+                    if now_mono >= hard_deadline:
+                        timed_out = True
+                        self.log(f"HARD WALL TIMEOUT on {name} (pid={proc.pid}); terminating tree.")
+                        _kill_tree(proc.pid)
+                        break
 
-                hb_ts, hb_data = _read_heartbeat_ts(self.hb_path)
-                ref_ts = hb_ts if (hb_ts is not None and hb_ts >= spawn_t) else spawn_t
-                age = time.time() - ref_ts
-                if age > self.stale_seconds:
-                    stalled = True
-                    self.log(
-                        f"STALL DETECTED on {name} (pid={proc.pid}): heartbeat stale for {age:.0f}s > {self.stale_seconds:.0f}s "
-                        f"| last_hb={hb_data}. Killing process tree."
-                    )
-                    _kill_tree(proc.pid)
-                    break
-                time.sleep(2.0 if self.stale_seconds < 60.0 else 5.0)
+                    hb_ts, hb_data = _read_heartbeat_ts(self.hb_path)
+                    ref_ts = hb_ts if (hb_ts is not None and hb_ts >= spawn_t) else spawn_t
+                    age = time.time() - ref_ts
+                    if age > self.stale_seconds:
+                        stalled = True
+                        self.log(
+                            f"STALL DETECTED on {name} (pid={proc.pid}): heartbeat stale for {age:.0f}s > {self.stale_seconds:.0f}s "
+                            f"| last_hb={hb_data}. Killing process tree."
+                        )
+                        _kill_tree(proc.pid)
+                        break
+                    time.sleep(2.0 if self.stale_seconds < 60.0 else 5.0)
 
-            rc = proc.wait()
+                rc = proc.wait()
+            finally:
+                err_fp.write(
+                    f"=== [{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] END {name} attempt={attempt_num} "
+                    f"pid={proc.pid if 'proc' in locals() else -1} rc={rc if 'rc' in locals() else 'err'} ===\n"
+                )
+                err_fp.flush()
+                err_fp.close()
+
+            _, last_hb = _read_heartbeat_ts(self.hb_path)
             if timed_out:
                 self.log(f"Stage {name} ended on hard wall cap (elapsed={(time.perf_counter()-t_stage_start)/60:.1f}m).")
                 return True
@@ -182,23 +202,42 @@ class Supervisor:
                 # Distinct memory-recycle exit from pretrain_bc.py: clean restart
                 # without consuming max_restarts and without skipping seeds!
                 skip_seeds_next = 0
+                same_ckpt_crashes = 0
                 self.log(
                     f"MEMORY RECYCLE (rc=42) on {name} — restarting cleanly from {last_ckpt.name} "
-                    f"(no seed skip, max_restarts untouched)"
+                    f"(no seed skip, max_restarts untouched) | last_hb={last_hb}"
                 )
                 time.sleep(2.0)
                 continue
 
             restarts += 1
             if restarts > max_restarts:
-                self.log(f"ERROR: Stage {name} exceeded max_restarts={max_restarts} (rc={rc}); continuing to next stage.")
+                self.log(
+                    f"ERROR: Stage {name} exceeded max_restarts={max_restarts} (rc={rc}, stalled={stalled}) "
+                    f"| last_hb={last_hb} | continuing to next stage."
+                )
                 return False
 
-            # Skip past the stalled wave's seeds so restart never loops on the same seed!
-            skip_seeds_next = wave_episodes * 2 if stalled else wave_episodes
+            cur_ckpt_mtime = last_ckpt.stat().st_mtime if last_ckpt.is_file() else None
+            ckpt_is_fresh = cur_ckpt_mtime is not None and cur_ckpt_mtime >= spawn_t
+            if stalled:
+                skip_seeds_next = wave_episodes * 2
+                same_ckpt_crashes = 0
+            elif ckpt_is_fresh:
+                skip_seeds_next = 0
+                same_ckpt_crashes = 0
+            else:
+                if cur_ckpt_mtime == last_crash_ckpt_mtime:
+                    same_ckpt_crashes += 1
+                else:
+                    same_ckpt_crashes = 1
+                last_crash_ckpt_mtime = cur_ckpt_mtime
+                # Sporadic non-stalled crash: don't skip seeds on first hit; skip only if repeating on same ckpt
+                skip_seeds_next = 0 if same_ckpt_crashes < 2 else wave_episodes
+
             self.log(
                 f"Restarting {name} (restart {restarts}/{max_restarts}, rc={rc}, stalled={stalled}, "
-                f"next_skip_seeds={skip_seeds_next})"
+                f"ckpt_fresh={ckpt_is_fresh}, next_skip_seeds={skip_seeds_next}) | last_hb={last_hb}"
             )
             time.sleep(2.0)
 
@@ -239,27 +278,51 @@ class Supervisor:
             "--heartbeat-file",
             str(self.hb_path),
         ]
-        proc = subprocess.Popen(cmd, cwd=str(RL_DIR), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        spawn_t = time.time()
-        self.log(f"Spawned {name} pid={proc.pid}")
+        err_fp = open(self.stderr_path, "a", encoding="utf-8", buffering=1)
+        err_fp.write(
+            f"\n=== [{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] START EVAL {name} attempt=1 ckpt={ckpt.name} ===\n"
+        )
+        err_fp.flush()
+        rc = -1
+        proc_pid = -1
+        try:
+            proc = subprocess.Popen(cmd, cwd=str(RL_DIR), stdout=subprocess.DEVNULL, stderr=err_fp)
+            proc_pid = proc.pid
+            spawn_t = time.time()
+            self.log(f"Spawned {name} pid={proc.pid} (stderr={self.stderr_path.name})")
 
-        while proc.poll() is None:
-            if time.perf_counter() >= deadline:
-                self.log(f"HARD WALL TIMEOUT on {name} (pid={proc.pid}); killing tree.")
-                _kill_tree(proc.pid)
-                proc.wait()
-                return False
-            hb_ts, hb_data = _read_heartbeat_ts(self.hb_path)
-            ref_ts = hb_ts if (hb_ts is not None and hb_ts >= spawn_t) else spawn_t
-            if (time.time() - ref_ts) > max(self.stale_seconds, 600.0):
-                self.log(f"EVAL STALL on {name} (pid={proc.pid}, hb={hb_data}); killing tree.")
-                _kill_tree(proc.pid)
-                proc.wait()
-                return False
-            time.sleep(5.0)
+            while proc.poll() is None:
+                if time.perf_counter() >= deadline:
+                    self.log(f"HARD WALL TIMEOUT on {name} (pid={proc.pid}); killing tree.")
+                    _kill_tree(proc.pid)
+                    rc = proc.wait()
+                    _, last_hb = _read_heartbeat_ts(self.hb_path)
+                    self.log(f"=== FINISHED EVAL: {name} rc={rc} (timeout) | last_hb={last_hb} ===")
+                    return False
+                hb_ts, hb_data = _read_heartbeat_ts(self.hb_path)
+                ref_ts = hb_ts if (hb_ts is not None and hb_ts >= spawn_t) else spawn_t
+                if (time.time() - ref_ts) > max(self.stale_seconds, 600.0):
+                    self.log(f"EVAL STALL on {name} (pid={proc.pid}, hb={hb_data}); killing tree.")
+                    _kill_tree(proc.pid)
+                    rc = proc.wait()
+                    return False
+                time.sleep(5.0)
 
-        rc = proc.wait()
-        self.log(f"=== FINISHED EVAL: {name} rc={rc} in {(time.perf_counter()-t0)/60:.1f}m ===")
+            rc = proc.wait()
+        finally:
+            err_fp.write(
+                f"=== [{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] END EVAL {name} attempt=1 pid={proc_pid} rc={rc} ===\n"
+            )
+            err_fp.flush()
+            err_fp.close()
+
+        _, last_hb = _read_heartbeat_ts(self.hb_path)
+        if rc != 0:
+            self.log(
+                f"=== FINISHED EVAL: {name} rc={rc} in {(time.perf_counter()-t0)/60:.1f}m | last_hb={last_hb} ==="
+            )
+        else:
+            self.log(f"=== FINISHED EVAL: {name} rc={rc} in {(time.perf_counter()-t0)/60:.1f}m ===")
         return rc == 0
 
 
@@ -443,7 +506,7 @@ def main():
             last_ckpt=RL_DIR / "checkpoints" / f"bc_{args.teacher}_arm1_last.pt",
             hard_wall_minutes=args.arm1_minutes + 15.0,
             wave_episodes=2,
-            max_restarts=5,
+            max_restarts=30,
         )
 
         # Stage 2: Arm 1 locked 200-game test eval (2001..2100 x 2 seats)
@@ -492,7 +555,7 @@ def main():
             last_ckpt=RL_DIR / "checkpoints" / f"bc_{args.teacher}_arm2_4x_last.pt",
             hard_wall_minutes=args.arm2_minutes + 15.0,
             wave_episodes=2,
-            max_restarts=5,
+            max_restarts=30,
         )
 
         # Stage 4: Arm 2 locked 200-game test eval (2001..2100 x 2 seats)
