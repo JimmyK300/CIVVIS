@@ -261,10 +261,15 @@ impl Game {
             && !self.players[pid].is_minor
             && !self.players[pid].is_barbarian
         {
+            let total_pop: u32 = turn_city_ids
+                .iter()
+                .map(|id| self.cities[id].pop.max(0) as u32)
+                .sum();
             let row = TurnStats {
                 turn: self.turn,
                 player: pid as u16,
                 cities: turn_city_ids.len().min(u16::MAX as usize) as u16,
+                pop: total_pop.min(u16::MAX as u32) as u16,
                 science: sci as f32,
                 culture: cul as f32,
                 production: production as f32,

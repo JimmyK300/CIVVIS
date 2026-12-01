@@ -5168,6 +5168,8 @@ pub struct TurnStats {
     pub turn: u32,
     pub player: u16,
     pub cities: u16,
+    #[serde(default)]
+    pub pop: u16,
     pub science: f32,
     pub culture: f32,
     pub production: f32,

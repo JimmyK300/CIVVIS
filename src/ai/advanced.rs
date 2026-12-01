@@ -32,6 +32,9 @@ mod asks_go_once_a_turn;
 mod assessment;
 /// `attack-goes-once-a-turn`: see `advanced/attack_goes_once_a_turn.rs`.
 mod attack_goes_once_a_turn;
+/// Scripted competitive-sim `backbone` teacher bot hooks and config.
+pub(crate) mod backbone;
+pub use backbone::{BackboneConfig, GovernorStep, BACKBONE_GENES};
 mod builder_operation_refusals;
 /// Builders: job ranking, improvement values, the Builder and special-improver
 /// steps. See `advanced/builders.rs`.
@@ -11512,6 +11515,11 @@ pub struct AdvancedAi {
     /// `taken-settler-is-retaken`: the foreign civilians in sight at the last
     /// reading, by owner and identity.
     taken_civilian_foreign: BTreeSet<(usize, i64)>,
+    /// Scripted `backbone` competitive-sim configuration. `None` for all
+    /// non-backbone agents, leaving them byte-identical.
+    backbone: Option<backbone::BackboneConfig>,
+    /// Per-game runtime state for the `backbone` hooks.
+    backbone_state: backbone::BackboneState,
 }
 
 /// Science weight floor at the start of a game, and at its very end.
@@ -18162,6 +18170,7 @@ impl AdvancedAi {
         // Republic while no major is at war with us. See
         // `advanced/peacetime_republic.rs`.
         let choice = self.peacetime_republic_choice(g, pid, choice);
+        let choice = self.backbone_government_choice(g, pid, choice);
         if let Some(government) = choice
             .filter(|government| g.players[pid].government.as_deref() != Some(government.as_str()))
         {
@@ -19220,6 +19229,9 @@ impl AdvancedAi {
             return true;
         }
         if self.siege_resource_purchase(g, pid, plan) {
+            return true;
+        }
+        if self.backbone_gold_spending(g, pid, plan) {
             return true;
         }
         let city_count = g.player_city_ids(pid).len();
@@ -22586,7 +22598,9 @@ impl AdvancedAi {
                             .campus_building_takes_the_hub_slot(g, pid, cid, item)
                     });
                 self.base.plan_threatened_city = restore_threatened;
-                if let Some(item) = step {
+                if let Some(item) = step.filter(|item| {
+                    !self.backbone_vetoes_item(g, pid, cid, item, &counts, false, false)
+                }) {
                     if g.apply(
                         pid,
                         &Action::Produce {
@@ -24118,6 +24132,9 @@ impl AdvancedAi {
                 && !player.is_barbarian
                 && g.is_at_war(pid, player.id)
         });
+        if self.backbone_vetoes_item(g, pid, cid, item, counts, active_major_war, threatened) {
+            return -10_000.0;
+        }
         // Expansion pays back only if the home empire survives to use the new
         // city. In live run `civvis-20260815T064852Z`, Recovery was already
         // losing cities and power at t113, yet an empty Ostia began a Settler
@@ -25805,7 +25822,8 @@ impl AdvancedAi {
                 self.best_trade_route_destination(g, pid, origin, strategy)
                     .map(|(value, _)| {
                         (
-                            value - g.wdist(from, g.cities[&origin].pos) as f64 * 1.5,
+                            value + self.backbone_trade_origin_adjustment(g, origin)
+                                - g.wdist(from, g.cities[&origin].pos) as f64 * 1.5,
                             origin,
                         )
                     })
@@ -25899,6 +25917,7 @@ impl AdvancedAi {
             value += self.international_gold_route_premium(g, pid, city.owner, yields);
         }
         value += self.early_route_production_premium(g, yields);
+        value += self.backbone_trade_route_bonus(g, pid, city, yields);
 
         value
     }
@@ -26391,6 +26410,16 @@ impl AdvancedAi {
                 continue;
             }
             let promotions = g.available_promotions(uid);
+            if let Some(promotion) = self.backbone_unit_promotion(g, uid, &promotions) {
+                let _ = g.apply(
+                    pid,
+                    &Action::Promote {
+                        unit: uid,
+                        promotion,
+                    },
+                );
+                continue;
+            }
             // `religion-seat-takes-the-debater`: see
             // `advanced/religion_seat_takes_the_debater.rs`.
             if self.religion_seat_takes_debater(g, &promotions) {
@@ -28123,6 +28152,7 @@ impl AdvancedAi {
         // A launch exchange must precede title operations: the native bridge
         // retains a reciprocal assignment pair only before any title operation.
         if !self.relocate_pingala_for_launch(g, pid, &plan) {
+            self.backbone_strategic_governors(g, pid, &plan);
             self.strategic_governors(g, pid, &plan);
             self.relocate_governors_for_dividends(g, pid, &plan);
         }
@@ -28324,6 +28354,8 @@ impl AdvancedAi {
         // governor. Exact no-op off the rush. See
         // `advanced/edge_unit_takes_the_soft_city.rs`.
         self.claim_edge_rush_queue(g, pid);
+        // Scripted `backbone` competitive-sim queue pass; exact no-op when off.
+        self.backbone_production(g, pid, &plan);
         // Preserve the proven four-build opening before switching every city
         // to utility planning. This also keeps the frozen baseline comparable.
         if self.base.book_pos < 4 {
@@ -28631,15 +28663,11 @@ impl AdvancedAi {
         // both governors), before the paused finishes and the defence
         // handoffs below. Exact no-op while the gene is off. See
         // `advanced/capital_walls_before_the_surprise.rs`.
-        self.claim_capital_walls_before_the_surprise(g, pid);
-        // `watched-capital-trains-its-defender`: behind the walls' claim, the
-        // watched capital's own defender while its garrison is short. Exact
-        // no-op while the gene is off.
-        self.claim_watched_capital_defender(g, pid);
-        // `capital-archers-before-the-surprise`: behind the walls' claim, the
-        // capital's second shooter ahead of the next Settler. Exact no-op
-        // while the gene is off.
-        self.claim_capital_archers_before_the_surprise(g, pid);
+        if self.backbone.as_ref().is_none_or(|c| !c.greedy_peace_no_walls) {
+            self.claim_capital_walls_before_the_surprise(g, pid);
+            self.claim_watched_capital_defender(g, pid);
+            self.claim_capital_archers_before_the_surprise(g, pid);
+        }
         // `unique-unit-closes-the-dark-age`: the first unique unit before
         // the era closes, when it turns a Dark Age Normal. Exact no-op while
         // the gene is off. See `advanced/unique_unit_closes_the_age.rs`.
@@ -28692,7 +28720,9 @@ impl AdvancedAi {
         // handoffs below, which keep the last word. Exact no-op while the
         // gene is off. See `advanced/score_sprints_to_the_tally.rs`.
         self.claim_score_sprint_queues(g, pid, &plan);
-        self.claim_frontier_walls_before_the_surprise(g, pid);
+        if self.backbone.as_ref().is_none_or(|c| !c.greedy_peace_no_walls) {
+            self.claim_frontier_walls_before_the_surprise(g, pid);
+        }
         // `walls-for-the-war-front`: see `advanced/walls_for_the_war_front.rs`.
         self.claim_walls_for_the_war_front(g, pid);
         // `raided-city-builds-its-walls`: see
@@ -28775,6 +28805,7 @@ impl AdvancedAi {
         if self.war_plan.is_none() {
             self.upgrade_units_preserving_air_wing(g, pid);
         }
+        self.backbone_opening_explore(g, pid);
         self.advanced_units(g, pid, &plan);
         // `commitment-owner-acts`: the owners the unit pass left standing with
         // movement and an open decision act on it now, or the decision is

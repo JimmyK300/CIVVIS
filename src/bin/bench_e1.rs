@@ -1,0 +1,624 @@
+//! Experiment E1 benchmark: paired `backbone` vs `moonshot` comparison on
+//! base Gathering Storm rules (`mods=None`) to measure whether the engine's
+//! dynamics allow competitive human sim take-off.
+//!
+//! Usage:
+//!   cargo run --profile ci --bin bench_e1 -- --seeds 8 --threads 4 [--barbarians] [--out results.json]
+
+use civvis::ai::Ai;
+use civvis::game::{Game, GameOptions, TurnStats};
+use civvis::name::Name;
+use civvis::strategies;
+use serde::Serialize;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
+use std::time::Instant;
+
+const CURVE_TURNS: [u32; 9] = [25, 40, 50, 55, 60, 65, 75, 90, 100];
+
+#[derive(Clone, Debug, Default, Serialize)]
+struct TurnPoint {
+    turn: u32,
+    cities: f64,
+    pop: f64,
+    science: f64,
+    culture: f64,
+    production: f64,
+    gold: f64,
+    sci_per_city: f64,
+    sci_per_citizen: f64,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+struct GameTelemetry {
+    bot: String,
+    seed: u64,
+    seat: usize,
+    civ: String,
+    turns_played: u32,
+    curve: BTreeMap<u32, TurnPoint>,
+    // Timing checkpoints (owner pace)
+    t_settler_1: Option<u32>,
+    t_settler_2: Option<u32>,
+    t_city_3: Option<u32>,
+    t_currency: Option<u32>,
+    t_first_ch: Option<u32>,
+    t_first_market: Option<u32>,
+    t_pp: Option<u32>,
+    t_first_golden: Option<u32>,
+    t_feudalism: Option<u32>,
+    t_apprenticeship: Option<u32>,
+    t_education: Option<u32>,
+    cities_t30: u32,
+    cities_t45: u32,
+    cities_t60: u32,
+    classical_age: String,
+    medieval_age: String,
+    // Per-game final counts
+    commercial_hubs: usize,
+    markets: usize,
+    banks: usize,
+    traders_built: usize,
+    max_active_routes: i64,
+    builders_built: usize,
+    settlers_built: usize,
+    industrial_zones: usize,
+    campuses: usize,
+    libraries: usize,
+    universities: usize,
+    theater_squares: usize,
+    walls: usize,
+    wonders: usize,
+    gov_plazas: usize,
+    audience_chambers: usize,
+    first_golden_dedication: Option<String>,
+    second_golden_dedication: Option<String>,
+    all_golden_dedications: Vec<String>,
+    governors: Vec<String>,
+}
+
+fn build_bot(name: &str) -> Box<dyn Ai + Send> {
+    strategies::find(name)
+        .unwrap_or_else(|| panic!("unknown strategy `{name}`"))
+        .build()
+}
+
+fn run_single_game(
+    bot_name: &str,
+    opponent_name: &str,
+    seed: u64,
+    seat: usize,
+    city_states: usize,
+    max_turns: u32,
+    barbarians: bool,
+) -> GameTelemetry {
+    let mut opts = GameOptions::new(2, 74, 46, seed, max_turns, city_states);
+    opts.difficulty = "prince".to_string();
+    opts.speed = "online".to_string();
+    opts.barbarians = barbarians;
+
+    let mut g = Game::new_with(opts);
+    let mut ais: Vec<Box<dyn Ai + Send>> = Vec::with_capacity(g.players.len());
+    for pid in 0..g.players.len() {
+        if g.players[pid].is_minor || g.players[pid].is_barbarian {
+            ais.push(Box::new(civvis::ai::BasicAi::new()));
+        } else if pid == seat {
+            ais.push(build_bot(bot_name));
+        } else {
+            ais.push(build_bot(opponent_name));
+        }
+    }
+
+    let mut seen_units: BTreeSet<u32> = g.player_unit_ids(seat).into_iter().collect();
+    let mut settlers_built: usize = 0;
+    let mut builders_built: usize = 0;
+    let mut traders_built: usize = 0;
+    let mut prev_trader_stock: i64 = 0;
+    let mut max_active_routes: i64 = 0;
+
+    let mut tel = GameTelemetry {
+        bot: bot_name.to_string(),
+        seed,
+        seat,
+        civ: g.players[seat].civ.to_string(),
+        ..Default::default()
+    };
+    let mut last_golden_era: Option<usize> = None;
+
+    let observe = |g: &Game,
+                       tel: &mut GameTelemetry,
+                       seen_units: &mut BTreeSet<u32>,
+                       settlers_built: &mut usize,
+                       builders_built: &mut usize,
+                       traders_built: &mut usize,
+                       prev_trader_stock: &mut i64,
+                       max_active_routes: &mut i64,
+                       last_golden_era: &mut Option<usize>| {
+        let p = &g.players[seat];
+        let turn = g.turn;
+
+        // Track newly created non-trader units (excluding turn-1 starting units).
+        let mut idle_traders: i64 = 0;
+        for uid in g.player_unit_ids(seat) {
+            let kind = g.units[&uid].kind.as_str();
+            if kind == "trader" {
+                idle_traders += 1;
+            }
+            if seen_units.insert(uid) {
+                match kind {
+                    "settler" => {
+                        *settlers_built += 1;
+                        if *settlers_built == 1 && tel.t_settler_1.is_none() {
+                            tel.t_settler_1 = Some(turn);
+                        } else if *settlers_built == 2 && tel.t_settler_2.is_none() {
+                            tel.t_settler_2 = Some(turn);
+                        }
+                    }
+                    "builder" => *builders_built += 1,
+                    _ => {}
+                }
+            }
+        }
+        // Traders are removed on route start and respawned with a new id when
+        // the route completes, so count actual trader acquisitions via net
+        // increase in (active_routes + idle_traders).
+        let active_r = g.active_routes(seat);
+        let cur_trader_stock = active_r + idle_traders;
+        if cur_trader_stock > *prev_trader_stock {
+            *traders_built += (cur_trader_stock - *prev_trader_stock) as usize;
+        }
+        *prev_trader_stock = cur_trader_stock;
+        *max_active_routes = (*max_active_routes).max(active_r);
+
+        if g.world_era == 1 && tel.classical_age.is_empty() {
+            tel.classical_age = p.age.clone();
+        }
+        if g.world_era == 2 && tel.medieval_age.is_empty() {
+            tel.medieval_age = p.age.clone();
+        }
+
+        let cids = g.player_city_ids(seat);
+        let n_cities = cids.len() as u32;
+        if n_cities >= 3 && tel.t_city_3.is_none() {
+            tel.t_city_3 = Some(turn);
+        }
+        if turn == 30 {
+            tel.cities_t30 = n_cities;
+        }
+        if turn == 45 {
+            tel.cities_t45 = n_cities;
+        }
+        if turn == 60 {
+            tel.cities_t60 = n_cities;
+        }
+        if tel.t_currency.is_none() && p.techs.contains(&Name::new("currency")) {
+            tel.t_currency = Some(turn);
+        }
+        if tel.t_apprenticeship.is_none() && p.techs.contains(&Name::new("apprenticeship")) {
+            tel.t_apprenticeship = Some(turn);
+        }
+        if tel.t_education.is_none() && p.techs.contains(&Name::new("education")) {
+            tel.t_education = Some(turn);
+        }
+        if tel.t_pp.is_none() && p.civics.contains(&Name::new("political_philosophy")) {
+            tel.t_pp = Some(turn);
+        }
+        if tel.t_feudalism.is_none() && p.civics.contains(&Name::new("feudalism")) {
+            tel.t_feudalism = Some(turn);
+        }
+        if tel.t_first_ch.is_none()
+            && cids
+                .iter()
+                .any(|cid| g.city_has_district_family(&g.cities[cid], Name::new("commercial_hub")))
+        {
+            tel.t_first_ch = Some(turn);
+        }
+        if tel.t_first_market.is_none()
+            && cids
+                .iter()
+                .any(|cid| g.cities[cid].buildings.contains(&Name::new("market")))
+        {
+            tel.t_first_market = Some(turn);
+        }
+        if matches!(p.age.as_str(), "golden" | "heroic") {
+            if tel.t_first_golden.is_none() {
+                tel.t_first_golden = Some(turn);
+            }
+            if !p.dedications.is_empty() && *last_golden_era != Some(g.world_era) {
+                *last_golden_era = Some(g.world_era);
+                let mut deds: Vec<String> = p.dedications.iter().cloned().collect();
+                deds.sort();
+                let joined = deds.join("+");
+                if tel.first_golden_dedication.is_none() {
+                    tel.first_golden_dedication = Some(joined.clone());
+                } else if tel.second_golden_dedication.is_none() {
+                    tel.second_golden_dedication = Some(joined.clone());
+                }
+                tel.all_golden_dedications.push(joined);
+            }
+        }
+    };
+
+    let max_steps = (max_turns as usize + 2) * g.players.len().max(1);
+    for _ in 0..max_steps {
+        if g.winner.is_some() || g.turn > max_turns {
+            break;
+        }
+        let pid = g.current;
+        if pid == seat {
+            observe(
+                &g,
+                &mut tel,
+                &mut seen_units,
+                &mut settlers_built,
+                &mut builders_built,
+                &mut traders_built,
+                &mut prev_trader_stock,
+                &mut max_active_routes,
+                &mut last_golden_era,
+            );
+        }
+        if g.players[pid].alive {
+            ais[pid].take_turn(&mut g, pid);
+        }
+        if g.winner.is_none() && g.current == pid {
+            let _ = g.apply(pid, &civvis::game::Action::EndTurn);
+        }
+        if pid == seat {
+            observe(
+                &g,
+                &mut tel,
+                &mut seen_units,
+                &mut settlers_built,
+                &mut builders_built,
+                &mut traders_built,
+                &mut prev_trader_stock,
+                &mut max_active_routes,
+                &mut last_golden_era,
+            );
+        }
+    }
+
+    tel.turns_played = g.turn;
+    tel.settlers_built = settlers_built;
+    tel.builders_built = builders_built;
+    tel.traders_built = traders_built;
+    tel.max_active_routes = max_active_routes;
+
+    // Extract per-turn stats from chronicle TurnStats.
+    let seat_stats: BTreeMap<u32, TurnStats> = g
+        .chronicle
+        .turn_stats
+        .iter()
+        .filter(|row| row.player as usize == seat)
+        .map(|row| (row.turn, *row))
+        .collect();
+    for &t in &CURVE_TURNS {
+        let row = seat_stats
+            .get(&t)
+            .or_else(|| seat_stats.range(..=t).next_back().map(|(_, r)| r));
+        if let Some(r) = row {
+            let cities = r.cities as f64;
+            let pop = r.pop as f64;
+            let sci = r.science as f64;
+            tel.curve.insert(
+                t,
+                TurnPoint {
+                    turn: t,
+                    cities,
+                    pop,
+                    science: sci,
+                    culture: r.culture as f64,
+                    production: r.production as f64,
+                    gold: r.gold as f64,
+                    sci_per_city: if cities > 0.0 { sci / cities } else { 0.0 },
+                    sci_per_citizen: if pop > 0.0 { sci / pop } else { 0.0 },
+                },
+            );
+        }
+    }
+
+    // Final infrastructure counts.
+    for cid in g.player_city_ids(seat) {
+        let c = &g.cities[&cid];
+        if g.city_has_district_family(c, Name::new("commercial_hub")) {
+            tel.commercial_hubs += 1;
+        }
+        if g.city_has_district_family(c, Name::new("industrial_zone")) {
+            tel.industrial_zones += 1;
+        }
+        if g.city_has_district_family(c, Name::new("campus")) {
+            tel.campuses += 1;
+        }
+        if g.city_has_district_family(c, Name::new("theater_square")) {
+            tel.theater_squares += 1;
+        }
+        if g.city_has_district_family(c, Name::new("government_plaza")) {
+            tel.gov_plazas += 1;
+        }
+        if c.buildings.contains(&Name::new("market")) {
+            tel.markets += 1;
+        }
+        if c.buildings.contains(&Name::new("bank")) {
+            tel.banks += 1;
+        }
+        if c.buildings.contains(&Name::new("library")) {
+            tel.libraries += 1;
+        }
+        if c.buildings.contains(&Name::new("university")) {
+            tel.universities += 1;
+        }
+        if c.buildings.contains(&Name::new("audience_chamber")) {
+            tel.audience_chambers += 1;
+        }
+        if c.buildings.contains(&Name::new("walls"))
+            || c.buildings.contains(&Name::new("medieval_walls"))
+            || c.buildings.contains(&Name::new("renaissance_walls"))
+        {
+            tel.walls += 1;
+        }
+        tel.wonders += c.wonders.len();
+    }
+    let mut govs: Vec<(u32, String)> = g.players[seat]
+        .governor_roster
+        .iter()
+        .map(|(k, v)| {
+            let mut ps: Vec<&str> = v.promotions.iter().map(|n| n.as_str()).collect();
+            ps.sort();
+            (v.assigned_turn, format!("{}({})", k.as_str(), ps.join(",")))
+        })
+        .collect();
+    govs.sort_by_key(|(t, _)| *t);
+    tel.governors = govs.into_iter().map(|(_, s)| s).collect();
+
+    tel
+}
+
+fn mean_opt(vals: impl Iterator<Item = Option<u32>>) -> (f64, usize, usize) {
+    let mut sum = 0.0;
+    let mut hit = 0usize;
+    let mut tot = 0usize;
+    for v in vals {
+        tot += 1;
+        if let Some(x) = v {
+            sum += x as f64;
+            hit += 1;
+        }
+    }
+    (if hit > 0 { sum / hit as f64 } else { f64::NAN }, hit, tot)
+}
+
+fn fmt_opt(stat: (f64, usize, usize)) -> String {
+    if stat.1 == 0 {
+        format!("never (0/{})", stat.2)
+    } else {
+        format!("{:.1} ({}/{})", stat.0, stat.1, stat.2)
+    }
+}
+
+fn print_summary(bot: &str, rows: &[GameTelemetry]) {
+    let n = rows.len() as f64;
+    println!("\n======================================================================");
+    println!("BOT: {bot} (N = {} games, 74x46, 2p vs stock, Online, Prince)", rows.len());
+    println!("======================================================================");
+    println!(
+        "{:>4} | {:>6} | {:>6} | {:>7} | {:>7} | {:>8} | {:>8} | {:>7} | {:>7}",
+        "Turn", "Cities", "Pop", "Sci", "Cul", "Sci/City", "Sci/Cit", "Prod", "Gold"
+    );
+    println!("{}", "-".repeat(78));
+    for &t in &CURVE_TURNS {
+        let pts: Vec<&TurnPoint> = rows.iter().filter_map(|r| r.curve.get(&t)).collect();
+        let k = pts.len().max(1) as f64;
+        let cities = pts.iter().map(|p| p.cities).sum::<f64>() / k;
+        let pop = pts.iter().map(|p| p.pop).sum::<f64>() / k;
+        let sci = pts.iter().map(|p| p.science).sum::<f64>() / k;
+        let cul = pts.iter().map(|p| p.culture).sum::<f64>() / k;
+        let prod = pts.iter().map(|p| p.production).sum::<f64>() / k;
+        let gold = pts.iter().map(|p| p.gold).sum::<f64>() / k;
+        let spc = if cities > 0.0 { sci / cities } else { 0.0 };
+        let spz = if pop > 0.0 { sci / pop } else { 0.0 };
+        println!(
+            "T{:>3} | {:>6.2} | {:>6.1} | {:>7.1} | {:>7.1} | {:>8.2} | {:>8.2} | {:>7.1} | {:>7.1}",
+            t, cities, pop, sci, cul, spc, spz, prod, gold
+        );
+    }
+
+    println!("\n--- Timing Checkpoints (mean turn when achieved, hit/total) ---");
+    println!("  1st Settler:    {}", fmt_opt(mean_opt(rows.iter().map(|r| r.t_settler_1))));
+    println!("  2nd Settler:    {}", fmt_opt(mean_opt(rows.iter().map(|r| r.t_settler_2))));
+    println!("  3rd City:       {}", fmt_opt(mean_opt(rows.iter().map(|r| r.t_city_3))));
+    println!("  Currency:       {}", fmt_opt(mean_opt(rows.iter().map(|r| r.t_currency))));
+    println!("  1st Comm Hub:   {}", fmt_opt(mean_opt(rows.iter().map(|r| r.t_first_ch))));
+    println!("  1st Market:     {}", fmt_opt(mean_opt(rows.iter().map(|r| r.t_first_market))));
+    println!("  Political Phil: {}", fmt_opt(mean_opt(rows.iter().map(|r| r.t_pp))));
+    println!("  1st Golden Age: {}", fmt_opt(mean_opt(rows.iter().map(|r| r.t_first_golden))));
+    println!("  Feudalism:      {}  (owner target: 45-48)", fmt_opt(mean_opt(rows.iter().map(|r| r.t_feudalism))));
+    println!("  Apprenticeship: {}", fmt_opt(mean_opt(rows.iter().map(|r| r.t_apprenticeship))));
+    println!("  Education:      {}", fmt_opt(mean_opt(rows.iter().map(|r| r.t_education))));
+    println!(
+        "  Cities @ T30/T45/T60: {:.2} / {:.2} / {:.2}",
+        rows.iter().map(|r| r.cities_t30 as f64).sum::<f64>() / n,
+        rows.iter().map(|r| r.cities_t45 as f64).sum::<f64>() / n,
+        rows.iter().map(|r| r.cities_t60 as f64).sum::<f64>() / n,
+    );
+    let mut cls_ages: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut med_ages: BTreeMap<&str, usize> = BTreeMap::new();
+    for r in rows {
+        *cls_ages.entry(r.classical_age.as_str()).or_default() += 1;
+        *med_ages.entry(r.medieval_age.as_str()).or_default() += 1;
+    }
+    println!("  Classical Ages: {cls_ages:?}  |  Medieval Ages: {med_ages:?}");
+
+    println!("\n--- Per-Game Build Totals (mean over {} games) ---", rows.len());
+    println!(
+        "  CommHub={:.2}  Market={:.2}  Bank={:.2}  TraderBuilt={:.2} (MaxActiveRoutes={:.2})",
+        rows.iter().map(|r| r.commercial_hubs as f64).sum::<f64>() / n,
+        rows.iter().map(|r| r.markets as f64).sum::<f64>() / n,
+        rows.iter().map(|r| r.banks as f64).sum::<f64>() / n,
+        rows.iter().map(|r| r.traders_built as f64).sum::<f64>() / n,
+        rows.iter().map(|r| r.max_active_routes as f64).sum::<f64>() / n,
+    );
+    println!(
+        "  Builder={:.2}  Settler={:.2}  IZ={:.2}  Campus={:.2} (Lib={:.2}, Uni={:.2})  Theater={:.2}",
+        rows.iter().map(|r| r.builders_built as f64).sum::<f64>() / n,
+        rows.iter().map(|r| r.settlers_built as f64).sum::<f64>() / n,
+        rows.iter().map(|r| r.industrial_zones as f64).sum::<f64>() / n,
+        rows.iter().map(|r| r.campuses as f64).sum::<f64>() / n,
+        rows.iter().map(|r| r.libraries as f64).sum::<f64>() / n,
+        rows.iter().map(|r| r.universities as f64).sum::<f64>() / n,
+        rows.iter().map(|r| r.theater_squares as f64).sum::<f64>() / n,
+    );
+    println!(
+        "  Walls={:.2}  Wonders={:.2}  GovPlaza={:.2}  AudienceChamber={:.2}",
+        rows.iter().map(|r| r.walls as f64).sum::<f64>() / n,
+        rows.iter().map(|r| r.wonders as f64).sum::<f64>() / n,
+        rows.iter().map(|r| r.gov_plazas as f64).sum::<f64>() / n,
+        rows.iter().map(|r| r.audience_chambers as f64).sum::<f64>() / n,
+    );
+
+    let mut ded1: BTreeMap<String, usize> = BTreeMap::new();
+    let mut ded2: BTreeMap<String, usize> = BTreeMap::new();
+    for r in rows {
+        if let Some(ref d) = r.first_golden_dedication {
+            *ded1.entry(d.clone()).or_default() += 1;
+        }
+        if let Some(ref d) = r.second_golden_dedication {
+            *ded2.entry(d.clone()).or_default() += 1;
+        }
+    }
+    println!("  1st Golden Dedication: {ded1:?}");
+    println!("  2nd Golden Dedication: {ded2:?}");
+
+    // E1 pass mark check: sci/citizen >= 2.0 by T65-75 AND sci >= 150 at T75 with >= 8 cities
+    let t65_spz = rows
+        .iter()
+        .filter_map(|r| r.curve.get(&65))
+        .map(|p| p.sci_per_citizen)
+        .sum::<f64>()
+        / n;
+    let t75_pts: Vec<&TurnPoint> = rows.iter().filter_map(|r| r.curve.get(&75)).collect();
+    let t75_sci = t75_pts.iter().map(|p| p.science).sum::<f64>() / t75_pts.len().max(1) as f64;
+    let t75_cities = t75_pts.iter().map(|p| p.cities).sum::<f64>() / t75_pts.len().max(1) as f64;
+    let t75_pop = t75_pts.iter().map(|p| p.pop).sum::<f64>() / t75_pts.len().max(1) as f64;
+    let t75_spz = if t75_pop > 0.0 { t75_sci / t75_pop } else { 0.0 };
+    let pass_spz = t65_spz.max(t75_spz) >= 2.0;
+    let pass_t75 = t75_sci >= 150.0 && t75_cities >= 8.0;
+    println!(
+        "\n  E1 PASS CHECK: T65 sci/cit={:.2}, T75 sci/cit={:.2} (need >=2.0: {}) | T75 sci={:.1} with {:.2} cities (need >=150 & >=8: {}) => {}",
+        t65_spz,
+        t75_spz,
+        if pass_spz { "PASS" } else { "FAIL" },
+        t75_sci,
+        t75_cities,
+        if pass_t75 { "PASS" } else { "FAIL" },
+        if pass_spz && pass_t75 { "OVERALL PASS" } else { "OVERALL FAIL" }
+    );
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let mut seeds_n: usize = 8;
+    let mut start_seed: u64 = 70_001;
+    let mut threads: usize = 4;
+    let mut city_states: usize = 5;
+    let mut max_turns: u32 = 120;
+    let mut barbarians: bool = false;
+    let mut out_path: Option<String> = None;
+    let mut bots: Vec<String> = vec!["backbone".to_string(), "moonshot".to_string()];
+
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--seeds" => {
+                i += 1;
+                seeds_n = args[i].parse().expect("invalid --seeds");
+            }
+            "--start-seed" => {
+                i += 1;
+                start_seed = args[i].parse().expect("invalid --start-seed");
+            }
+            "--threads" => {
+                i += 1;
+                threads = args[i].parse().expect("invalid --threads");
+            }
+            "--city-states" => {
+                i += 1;
+                city_states = args[i].parse().expect("invalid --city-states");
+            }
+            "--turns" => {
+                i += 1;
+                max_turns = args[i].parse().expect("invalid --turns");
+            }
+            "--barbarians" => {
+                barbarians = true;
+            }
+            "--bots" => {
+                i += 1;
+                bots = args[i].split(',').map(|s| s.trim().to_string()).collect();
+            }
+            "--out" => {
+                i += 1;
+                out_path = Some(args[i].clone());
+            }
+            other => panic!("unknown arg: {other}"),
+        }
+        i += 1;
+    }
+
+    let t0 = Instant::now();
+    println!(
+        "E1 Benchmark: bots={bots:?}, seeds={seeds_n} (start={start_seed}, x2 seats = {} games/bot), threads={threads}, 74x46, cs={city_states}, turns={max_turns}, barbarians={barbarians}",
+        seeds_n * 2
+    );
+
+    let mut jobs: Vec<(String, u64, usize)> = Vec::new();
+    for bot in &bots {
+        for s in 0..seeds_n {
+            let seed = start_seed + s as u64;
+            jobs.push((bot.clone(), seed, 0));
+            jobs.push((bot.clone(), seed, 1));
+        }
+    }
+
+    let total_jobs = jobs.len();
+    let cursor = AtomicUsize::new(0);
+    let done = AtomicUsize::new(0);
+    let results: Mutex<Vec<GameTelemetry>> = Mutex::new(Vec::with_capacity(total_jobs));
+
+    std::thread::scope(|scope| {
+        for _ in 0..threads.max(1) {
+            scope.spawn(|| loop {
+                let idx = cursor.fetch_add(1, Ordering::Relaxed);
+                if idx >= total_jobs {
+                    break;
+                }
+                let (ref bot, seed, seat) = jobs[idx];
+                let tel = run_single_game(bot, "stock", seed, seat, city_states, max_turns, barbarians);
+                let finished = done.fetch_add(1, Ordering::Relaxed) + 1;
+                if finished % 4 == 0 || finished == total_jobs {
+                    eprintln!(
+                        "[e1] {finished}/{total_jobs} done ({:.1}s) last={bot} s={seed} seat={seat} T75_sci={:.1} cities_T60={}",
+                        t0.elapsed().as_secs_f64(),
+                        tel.curve.get(&75).map_or(0.0, |p| p.science),
+                        tel.cities_t60
+                    );
+                }
+                results.lock().unwrap().push(tel);
+            });
+        }
+    });
+
+    let all = results.into_inner().unwrap();
+    for bot in &bots {
+        let subset: Vec<GameTelemetry> = all.iter().filter(|r| r.bot == *bot).cloned().collect();
+        print_summary(bot, &subset);
+    }
+
+    if let Some(path) = out_path {
+        let json = serde_json::to_string_pretty(&all).expect("serialize json");
+        std::fs::write(&path, json).expect("write json");
+        println!("\nWrote detailed per-game JSON to {path}");
+    }
+    println!("\nTotal elapsed: {:.1}s", t0.elapsed().as_secs_f64());
+}

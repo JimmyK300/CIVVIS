@@ -594,7 +594,7 @@ impl AdvancedAi {
             ("reyna", self.reyna_follows_revenue),
             ("amani", self.amani_follows_suzerainty),
         ] {
-            if !enabled {
+            if !enabled || self.backbone_pins_governor_in_capital(governor) {
                 continue;
             }
             if let Some(city) = self.governor_dividend_destination(g, pid, governor, plan) {

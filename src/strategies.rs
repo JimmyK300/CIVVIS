@@ -136,6 +136,16 @@ pub const ROSTER: &[PlayerStrategy] = &[
         aliases: &[],
     },
     PlayerStrategy {
+        id: "backbone",
+        handle: "BackboneSim",
+        tilt: "Science · Sim",
+        blurb: "Competitive sim opening: Commercial Hubs, internal trade, Feudalism builder wave, then Campuses.",
+        chassis: Chassis::Deployment,
+        target: Some(VictoryTarget::Science),
+        genes: crate::ai::BACKBONE_GENES,
+        aliases: &[],
+    },
+    PlayerStrategy {
         id: "tourist",
         handle: "TouristTrap",
         tilt: "Culture",
@@ -226,6 +236,9 @@ impl PlayerStrategy {
                     let gene = crate::ai::gene(tag)
                         .unwrap_or_else(|| panic!("{}: unknown gene `{tag}`", self.id));
                     (gene.enable)(&mut ai);
+                }
+                if self.id == "backbone" {
+                    ai.enable_backbone(crate::ai::BackboneConfig::default());
                 }
                 Box::new(ai)
             }

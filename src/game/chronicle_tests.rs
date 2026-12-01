@@ -12,6 +12,7 @@ fn walked_game() -> Game {
         turn: game.turn,
         player: 0,
         cities: 1,
+        pop: 1,
         science: 2.0,
         culture: 1.0,
         production: 3.0,

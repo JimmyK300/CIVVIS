@@ -510,6 +510,10 @@ impl AdvancedAi {
                 // goal (a tech in progress still finishes). `None` with the
                 // gene off and once Masonry is known.
                 _ if stone_breaker_goal.is_some() => stone_breaker_goal.as_deref(),
+                // Scripted `backbone` competitive-sim tech beeline (pottery ->
+                // writing -> currency -> mining -> masonry -> apprenticeship).
+                // Exact no-op when `self.backbone` is `None`.
+                _ if self.backbone_tech_goal(g, pid).is_some() => self.backbone_tech_goal(g, pid),
                 // `capital-archers-before-the-surprise`: 25 Science and an
                 // upgrade land in 7-8 turns, Masonry and the walls in 17-18;
                 // Athens (093423Z) and Uruk (093657Z) fell with their walls
@@ -957,6 +961,16 @@ impl AdvancedAi {
                     }
                 }
             }
+            if let Some(goal) = self
+                .backbone_tech_goal(g, pid)
+                .filter(|goal| forced_goal == Some(*goal))
+            {
+                for tech in g.available_techs(pid) {
+                    if self.tech_leads_to(g, &tech, goal) && !available.contains(&tech) {
+                        available.push(tech);
+                    }
+                }
+            }
             self.admit_science_chain_steps(
                 g,
                 pid,
@@ -1292,6 +1306,10 @@ impl AdvancedAi {
             // arm below. `None` with the gene off.
             let spy_civic_goal = self.rival_science_run_spy_civic_goal(g, pid, plan);
             let forced_goal = match objective {
+                // Scripted `backbone` competitive-sim civic beeline (code_of_laws
+                // -> early_empire -> political_philosophy -> feudalism -> divine_right).
+                // Exact no-op when `self.backbone` is `None`.
+                _ if self.backbone_civic_goal(g, pid).is_some() => self.backbone_civic_goal(g, pid),
                 _ if g.has_ability(pid, "taxis")
                     && !g.players[pid]
                         .civics

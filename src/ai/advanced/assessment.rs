@@ -496,6 +496,7 @@ impl AdvancedAi {
         } else {
             desired_cities
         };
+        let desired_cities = self.backbone_desired_cities(g, pid, desired_cities);
         // `no-city-limit`: count the free seats that pay and note the lifted
         // settlement target the Settler paths read. The plan keeps its own
         // number, so the strategy below leaves its expansion half when it

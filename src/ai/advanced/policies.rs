@@ -413,6 +413,7 @@ impl AdvancedAi {
         // production and maintenance cards displace the peaceful portfolio.
         // The helper is an exact no-op when its opt-in gene is off.
         self.prioritize_surprise_defense_policies(g, pid, &mut desired);
+        self.backbone_prepend_policies(g, pid, &mut desired);
 
         // A Governor already in a city is the one place where Praetorium's
         // effect can apply. Put it ahead of the ordinary victory portfolio
@@ -1587,7 +1588,7 @@ impl AdvancedAi {
         }
     }
 
-    fn best_governor_city(
+    pub(super) fn best_governor_city(
         &self,
         g: &Game,
         pid: usize,

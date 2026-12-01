@@ -97,6 +97,10 @@ name = "science_race"
 path = "src/bin/science_race.rs"
 required-features = ["developer-tools"]
 
+[[bin]]
+name = "bench_e1"
+path = "src/bin/bench_e1.rs"
+
 [features]
 # Opt-in analysis and diagnostic executables under `src/bin/`.
 developer-tools = []

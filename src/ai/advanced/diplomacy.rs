@@ -1624,18 +1624,20 @@ impl AdvancedAi {
         // Exodus of the Evangelists first; any Dedication left is the ordinary
         // chooser's. See `advanced/religious_seat_dedicates_to_the_evangelists.rs`.
         self.dedicate_to_the_evangelists(g, pid);
-        if self.golden_dedication_serves_the_conquest {
-            let age = g.players[pid].age.clone();
-            for dedication in
-                crate::ai::choose_conquest_dedications(g, pid, self.base.w.dedication_choice)
-            {
-                think!(self.journal(), Diplomacy, Decision,
-                       "Dedicating the {age} age to {}", dedication.as_str();
-                       "golden-dedication-serves-the-conquest: the Golden half a conquest \
-                        spends first, ahead of the alphabetical Exodus of the Evangelists");
+        if !self.backbone_choose_dedications(g, pid) {
+            if self.golden_dedication_serves_the_conquest {
+                let age = g.players[pid].age.clone();
+                for dedication in
+                    crate::ai::choose_conquest_dedications(g, pid, self.base.w.dedication_choice)
+                {
+                    think!(self.journal(), Diplomacy, Decision,
+                           "Dedicating the {age} age to {}", dedication.as_str();
+                           "golden-dedication-serves-the-conquest: the Golden half a conquest \
+                            spends first, ahead of the alphabetical Exodus of the Evangelists");
+                }
+            } else {
+                crate::ai::choose_dedications(g, pid, self.base.w.dedication_choice);
             }
-        } else {
-            crate::ai::choose_dedications(g, pid, self.base.w.dedication_choice);
         }
         self.propose_protective_friendship(g, pid);
         let incoming: Vec<u32> = g

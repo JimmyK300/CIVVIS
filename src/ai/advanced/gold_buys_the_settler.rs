@@ -102,10 +102,17 @@ impl AdvancedAi {
 
     /// Whether the window is open for `pid` this turn. See the module.
     pub(super) fn settler_fund_open(&self, g: &Game, pid: usize, plan: &StrategicPlan) -> bool {
-        if !self.gold_buys_the_settler
-            || g.turn >= g.standard_duration(SETTLER_FUND_END_STANDARD)
-            || plan.threatened_city.is_some()
-        {
+        if !self.gold_buys_the_settler || plan.threatened_city.is_some() {
+            return false;
+        }
+        let (end_turn, city_cap) = match self.backbone_settler_fund_limits() {
+            Some((stop_turn, max_cities)) => (stop_turn, max_cities),
+            None => (
+                g.standard_duration(SETTLER_FUND_END_STANDARD),
+                SETTLER_FUND_CITIES,
+            ),
+        };
+        if g.turn >= end_turn {
             return false;
         }
         let at_war = g.players.iter().any(|other| {
@@ -129,7 +136,7 @@ impl AdvancedAi {
             return false;
         }
         let walkers = Self::settler_fund_walkers(g, pid);
-        let target = SETTLER_FUND_CITIES.min(plan.desired_cities);
+        let target = city_cap.min(plan.desired_cities);
         walkers <= SETTLER_FUND_MAX_WALKERS && cities.len() + walkers < target
     }
 

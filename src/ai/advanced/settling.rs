@@ -2035,6 +2035,9 @@ impl AdvancedAi {
         pid: usize,
         uid: u32,
     ) -> bool {
+        if self.backbone_starting_settler_step(g, pid, uid) {
+            return true;
+        }
         let current = g.units[&uid].pos;
         if self.live_settler_capture_lessons {
             self.settler_last_seen.insert(uid, current);
