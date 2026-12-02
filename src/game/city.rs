@@ -2614,6 +2614,12 @@ impl Game {
                 &["bonus", "luxury"],
                 resource_mine_faith != 0.0,
             );
+        // BBG adds a Gold row beside each Faith row
+        // (RELIGIOUS_IDOLS_BONUS/LUXURY_MINE_GOLD_MODIFIER_BBG, +3; rules DB).
+        let resource_mine_gold =
+            self.pantheon_effect(city.owner, crate::name!("resource_mine_gold"));
+        ys.gold += resource_mine_gold
+            * improved_resource_tiles(Some("mine"), &["bonus", "luxury"], resource_mine_gold != 0.0);
         // God of Craftsmen: the expansion deletes STRATEGIC_MINE_PRODUCTION and
         // pays on any improved Strategic resource, Production and Faith alike.
         let strategic_production =

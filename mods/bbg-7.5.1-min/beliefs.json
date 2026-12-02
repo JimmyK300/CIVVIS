@@ -5,6 +5,13 @@
     "camp_production": null
    },
    "note": "BBG: +1 Food from Camps (the +1 Production row is deleted; +2 Gold not modelled)"
+  },
+  "religious_idols": {
+   "effects": {
+    "resource_mine_faith": 3,
+    "resource_mine_gold": 3
+   },
+   "note": "BBG: +3 Faith and +3 Gold from Mines over Bonus and Luxury resources (RELIGIOUS_IDOLS_*_MINE_FAITH Amount 3, *_GOLD_MODIFIER_BBG Amount 3)"
   }
  }
 }
