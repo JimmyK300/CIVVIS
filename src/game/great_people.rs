@@ -1334,13 +1334,9 @@ impl Game {
             if candidates.is_empty() {
                 return;
             }
-            let (name, cost) = candidates[self.rng.below(candidates.len())];
-            let fraction = self.node_boost_frac(pid, &name, true);
-            let player = &mut self.players[pid];
-            player.boosted_techs.insert(Name::new(&name));
-            if player.research.as_deref() == Some(name.as_str()) {
-                player.research_progress += fraction * cost;
-            }
+            let (name, _cost) = candidates[self.rng.below(candidates.len())];
+            self.players[pid].boosted_techs.insert(Name::new(&name));
+            self.pay_node_boost(pid, &name, true);
         }
     }
 

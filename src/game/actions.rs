@@ -4537,7 +4537,22 @@ impl Game {
             return Err("an arena researches on its own".into());
         }
         if self.players[pid].research.is_some() {
-            return self.switch_host_research(pid, tech);
+            if !self.host_research_quotes.is_empty() {
+                return self.switch_host_research(pid, tech);
+            }
+            if self.players[pid].research.as_deref() == Some(tech) {
+                return Err("already researching this technology".into());
+            }
+            if !self.available_techs(pid).iter().any(|t| t == tech) {
+                return Err("tech unavailable".into());
+            }
+            // Switching keeps the progress on the node left behind.
+            let p = &mut self.players[pid];
+            let left = Name::new(p.research.take().unwrap().as_str());
+            let progress = std::mem::take(&mut p.research_progress);
+            p.research_banks.insert(left, progress);
+            self.begin_research(pid, tech);
+            return Ok(());
         }
         if !self.available_techs(pid).iter().any(|t| t == tech) {
             return Err("tech unavailable".into());
@@ -4553,11 +4568,12 @@ impl Game {
         let cost = self.tech_cost(tech);
         let p = &mut self.players[pid];
         p.research = Some(tech.to_string());
-        p.research_progress = p.research_overflow;
+        let banked = p.research_banks.remove(&Name::new(tech));
+        p.research_progress = p.research_overflow + banked.unwrap_or(0.0);
         p.research_overflow = 0.0;
-        let f = self.node_boost_frac(pid, tech, true);
-        if self.players[pid].boosted_techs.contains(&Name::new(tech)) {
-            self.players[pid].research_progress += f * cost;
+        let _ = cost;
+        if banked.is_none() && self.players[pid].boosted_techs.contains(&Name::new(tech)) {
+            self.pay_node_boost(pid, tech, true);
         }
     }
 
@@ -4575,11 +4591,12 @@ impl Game {
         let cost = self.civic_cost(civic);
         let p = &mut self.players[pid];
         p.civic = Some(civic.to_string());
-        p.civic_progress = p.civic_overflow;
+        let banked = p.civic_banks.remove(&Name::new(civic));
+        p.civic_progress = p.civic_overflow + banked.unwrap_or(0.0);
         p.civic_overflow = 0.0;
-        let f = self.node_boost_frac(pid, civic, false);
-        if self.players[pid].boosted_civics.contains(&Name::new(civic)) {
-            self.players[pid].civic_progress += f * cost;
+        let _ = cost;
+        if banked.is_none() && self.players[pid].boosted_civics.contains(&Name::new(civic)) {
+            self.pay_node_boost(pid, civic, false);
         }
         Ok(())
     }

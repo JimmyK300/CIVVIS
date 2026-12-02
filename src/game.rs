@@ -1340,12 +1340,25 @@ impl Game {
                 factor = 1.0 + after.value / 100.0;
             }
         }
-        self.game_speed.scale(spec.cost) * factor
+        self.tree_node_cost(spec.cost, factor)
     }
 
     pub fn civic_cost(&self, civic: &str) -> f64 {
         let spec = &self.rules.civics[civic];
-        self.game_speed.scale(spec.cost) * self.era_cost_factor(spec.era)
+        self.tree_node_cost(spec.cost, self.era_cost_factor(spec.era))
+    }
+
+    /// A technology's or civic's cost (read from the game binary, see
+    /// binary_rules.md pass 1 section 8): `base x (100 + era %) / 100` and
+    /// then `x CostMultiplier / 100`, each product truncated to 1/256 (24.8
+    /// fixed point), the result floored once, at least 1. A 25-cost node one
+    /// era ahead at Online: 25 x 1.3 = 32.5, x 0.5 = 16.25, so 16.
+    pub fn tree_node_cost(&self, base: f64, factor: f64) -> f64 {
+        let percent = ((factor - 1.0) * 100.0).round() as i64;
+        let base_fx = (base * 256.0).round() as i64;
+        let after_era = base_fx * (100 + percent) / 100;
+        let after_speed = after_era * i64::from(self.game_speed.cost_percent()) / 100;
+        ((after_speed >> 8) as f64).max(1.0)
     }
 
     /// Gathering Storm prices a technology or civic from an era before the
@@ -5895,6 +5908,13 @@ pub struct Player {
     pub civic: Option<String>,
     pub civic_progress: f64,
     pub civic_overflow: f64,
+    /// Progress kept on technologies and civics left part-way: the game
+    /// keeps progress per node, so switching loses nothing (read from the
+    /// game binary, see binary_rules.md P2.3).
+    #[serde(default)]
+    pub research_banks: BTreeMap<Name, f64>,
+    #[serde(default)]
+    pub civic_banks: BTreeMap<Name, f64>,
     pub gold: f64,
     /// Net recurring Gold budget from the most recently processed turn,
     /// including active Gold-per-turn deals and all modeled maintenance.
@@ -6230,6 +6250,8 @@ impl Player {
             civic: None,
             civic_progress: 0.0,
             civic_overflow: 0.0,
+            research_banks: BTreeMap::new(),
+            civic_banks: BTreeMap::new(),
             gold: 0.0,
             gold_per_turn: 0.0,
             bankruptcy_amenity_penalty: 0,

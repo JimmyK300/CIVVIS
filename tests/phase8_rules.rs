@@ -169,3 +169,81 @@ fn a_chop_pays_by_game_progress_and_lands_at_once_with_the_held_overflow() {
     assert_eq!(c.production, 0.0);
     assert_eq!(c.production_overflow, 11.0);
 }
+
+/// Rule 3: science runs before the cities. A technology finished this turn
+/// (Apprenticeship: +1 Production on mines, `tree_effects.json`) already
+/// counts in the Production the city adds to its item the same turn.
+#[test]
+fn a_technology_finished_this_turn_counts_in_this_turns_city_production() {
+    let (mut g, cid) = one_city();
+    let centre = g.cities[&cid].pos;
+    let mine = *g.cities[&cid].owned_tiles.iter().find(|p| **p != centre).unwrap();
+    {
+        let t = g.map.tiles.get_mut(&mine).unwrap();
+        t.terrain = Name::new("plains");
+        t.hills = true;
+        t.feature = None;
+        t.resource = None;
+        t.improvement = Some(Name::new("mine"));
+    }
+    std::sync::Arc::make_mut(&mut g.observed_city_worked_tiles).insert(cid, vec![mine]);
+    for tech in ["mining", "currency", "horseback_riding", "animal_husbandry", "pottery", "writing", "bronze_working"] {
+        g.players[0].techs.insert(Name::new(tech));
+    }
+    let tech = "apprenticeship";
+    let without = g.city_yields(cid).production;
+    g.players[0].techs.insert(Name::new(tech));
+    let with = g.city_yields(cid).production;
+    g.players[0].techs.remove(&Name::new(tech));
+    assert!(with > without, "the mine pays one more with Apprenticeship ({without} -> {with})");
+    let cost = g.tech_cost(tech);
+    g.players[0].research = Some(tech.to_string());
+    g.players[0].research_progress = cost - 0.001;
+    let warriors = Item::Unit { unit: Name::new("warrior") };
+    {
+        let c = g.cities.get_mut(&cid).unwrap();
+        c.queue = vec![warriors.clone()];
+        c.production = 0.0;
+        c.production_overflow = 0.0;
+    }
+    let m = g.item_prod_mult(0, cid, Some(&warriors));
+    // Wrap the round so player 0's turn begins.
+    let last = g.players.len() - 1;
+    g.current = last;
+    g.apply(last, &civvis::game::Action::EndTurn).unwrap();
+    assert!(g.players[0].techs.contains(&Name::new(tech)), "researched this turn");
+    let added = g.cities[&cid].production;
+    assert!((added - with * m).abs() < 1e-9, "added {added}, with {with}, without {without}");
+}
+
+/// Rule 4a: tech and civic costs are base x (100 + era %) x speed in 1/256
+/// steps, floored once, at least 1.
+#[test]
+fn tree_costs_floor_once_after_the_era_and_speed_steps() {
+    let g = game();
+    assert_eq!(g.tree_node_cost(25.0, 1.3), 16.0, "25 x 1.3 = 32.5, x 0.5 = 16.25");
+    assert_eq!(g.tree_node_cost(25.0, 1.2), 15.0);
+    assert_eq!(g.tree_node_cost(55.0, 1.0), 27.0, "27.5 floors");
+    assert_eq!(g.tree_node_cost(80.0, 0.8), 32.0);
+    assert_eq!(g.tree_node_cost(1.0, 0.8), 1.0, "never below 1");
+}
+
+/// Rule 4b: a boost is floor(c x floor(256 x floor(p c / 100) / c) / 256),
+/// usually one below 40%, capped at what is left; switching keeps progress
+/// per technology.
+#[test]
+fn boosts_round_below_forty_percent_and_switching_keeps_progress() {
+    for (cost, boost) in [(25.0, 9.0), (40.0, 15.0), (50.0, 19.0), (80.0, 31.0)] {
+        assert_eq!(Game::boost_amount(cost, 0.4), boost, "cost {cost}");
+    }
+    let mut g = game();
+    g.current = 0;
+    let open: Vec<String> = g.available_techs(0).into_iter().map(|t| t.to_string()).collect();
+    let (a, b) = (open[0].clone(), open[1].clone());
+    g.apply(0, &civvis::game::Action::Research { tech: Name::new(&a) }).unwrap();
+    g.players[0].research_progress = 7.0;
+    g.apply(0, &civvis::game::Action::Research { tech: Name::new(&b) }).unwrap();
+    assert_eq!(g.players[0].research.as_deref(), Some(b.as_str()));
+    g.apply(0, &civvis::game::Action::Research { tech: Name::new(&a) }).unwrap();
+    assert_eq!(g.players[0].research_progress, 7.0, "{a} kept its 7");
+}

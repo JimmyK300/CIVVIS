@@ -147,8 +147,6 @@ impl Game {
                 !self.unit_ignores_zoc(uid) && self.in_enemy_zoc_for(uid, self.units[&uid].pos);
             self.units.get_mut(&uid).unwrap().started_turn_in_zoc = started_in_zoc;
         }
-        let mut sci = 0.0;
-        let mut cul = 0.0;
         let mut gold = 0.0;
         let mut faith = 0.0;
         let mut production = 0.0;
@@ -160,10 +158,15 @@ impl Game {
         // returned correction below keeps that observable order exact.
         let mut infrastructure_upkeep = BTreeMap::new();
         let turn_city_ids = self.player_city_ids(pid);
+        // Science, then civics, then the cities (read from the game binary,
+        // see binary_rules.md P2.2): the player's research and civic
+        // progress are paid from this turn's Science and Culture before any
+        // city runs its production, so a technology finished this turn
+        // already counts in every city's production this turn.
+        let (turn_science, turn_culture) = self.turn_science_and_culture(pid, &turn_city_ids);
+        self.spend_turn_science_and_culture(pid, turn_science, turn_culture, &turn_city_ids);
         for cid in turn_city_ids.iter().copied() {
             let (ys, city_upkeep, upkeep_updates) = self.process_city_with_upkeep(pid, cid);
-            sci += ys.science;
-            cul += ys.culture;
             gold += ys.gold;
             faith += ys.faith;
             production += ys.production;
@@ -178,36 +181,16 @@ impl Game {
             }
         }
         let founder_yields = self.founder_belief_yields(pid);
-        sci += founder_yields.science;
-        cul += founder_yields.culture;
         gold += founder_yields.gold;
         faith += founder_yields.faith;
         // Policy income paid to the player, not to a city — see
         // `player_policy_yields`.
         let policy_yields = self.player_policy_yields(pid);
-        sci += policy_yields.science;
-        cul += policy_yields.culture;
         gold += policy_yields.gold;
         faith += policy_yields.faith;
+        // Alliance Science and Culture shares are in
+        // `turn_science_and_culture`, paid before the cities.
         let cultural_alliance_partner = self.alliance_partner(pid, "cultural", 3);
-        if let Some(partner) = cultural_alliance_partner {
-            cul += self
-                .player_city_ids(partner)
-                .into_iter()
-                .map(|city| self.city_yields(city).culture)
-                .sum::<f64>()
-                * 0.10;
-        }
-        // ALLIANCE_SCIENCE_SHARING_FROM_ALLY is the Research tier's twin of the
-        // Cultural one above, at the same Level 3 and the same 10 percent.
-        if let Some(partner) = self.alliance_partner(pid, "research", 3) {
-            sci += self
-                .player_city_ids(partner)
-                .into_iter()
-                .map(|city| self.city_yields(city).science)
-                .sum::<f64>()
-                * 0.10;
-        }
         // An arena is granted its economy rather than earning it. Both sides
         // receive the same flat Gold and the same Science pace whatever they
         // hold on the field, so a result is attributable to the fighting and
@@ -218,20 +201,19 @@ impl Game {
         // mid-battle would be exactly the asymmetry the mode excludes.
         if self.is_arena() {
             let granted = self.arena_side_yields(pid);
-            sci = granted.science;
             gold = granted.gold;
-            cul = 0.0;
             faith = 0.0;
         }
         // Anarchy: an empire between governments collects no Science,
         // Culture, Gold or Faith. Its upkeep still falls due below.
         let anarchy = self.in_anarchy(pid);
         if anarchy {
-            sci = 0.0;
-            cul = 0.0;
             gold = 0.0;
             faith = 0.0;
         }
+        // Science and Culture were paid before the cities ran; report those.
+        let sci = turn_science;
+        let cul = turn_culture;
         if !self.players[pid].is_minor {
             let (mut tourism, film_studio_tourism) = self.tourism_components_per_turn(pid);
             if let Some(partner) = cultural_alliance_partner {
@@ -280,6 +262,53 @@ impl Game {
         }
         self.settle_gold_budget(pid, gold);
         self.players[pid].faith += faith;
+    }
+
+    /// This turn's Science and Culture for `pid` as the research and civic
+    /// step reads them, before the cities run: every city's current yields,
+    /// founder beliefs, policy income and alliance shares; an arena's grant;
+    /// nothing in anarchy.
+    fn turn_science_and_culture(&self, pid: usize, cities: &[u32]) -> (f64, f64) {
+        let _memo = self.query_memo();
+        let mut sci: f64 = cities.iter().map(|cid| self.city_yields(*cid).science).sum();
+        let mut cul: f64 = cities.iter().map(|cid| self.city_yields(*cid).culture).sum();
+        let founder = self.founder_belief_yields(pid);
+        sci += founder.science;
+        cul += founder.culture;
+        let policy = self.player_policy_yields(pid);
+        sci += policy.science;
+        cul += policy.culture;
+        if let Some(partner) = self.alliance_partner(pid, "cultural", 3) {
+            cul += self
+                .player_city_ids(partner)
+                .into_iter()
+                .map(|city| self.city_yields(city).culture)
+                .sum::<f64>()
+                * 0.10;
+        }
+        if let Some(partner) = self.alliance_partner(pid, "research", 3) {
+            sci += self
+                .player_city_ids(partner)
+                .into_iter()
+                .map(|city| self.city_yields(city).science)
+                .sum::<f64>()
+                * 0.10;
+        }
+        if self.is_arena() {
+            sci = self.arena_side_yields(pid).science;
+            cul = 0.0;
+        }
+        if self.in_anarchy(pid) {
+            sci = 0.0;
+            cul = 0.0;
+        }
+        (sci, cul)
+    }
+
+    /// The research and civic step: this turn's Science and Culture go to the
+    /// current technology and civic (or to the overflow pools when none is
+    /// chosen); the full excess over a cost is carried.
+    fn spend_turn_science_and_culture(&mut self, pid: usize, sci: f64, cul: f64, turn_city_ids: &[u32]) {
         let research = self.players[pid].research.clone();
         let mut completed_tech = None;
         if let Some(tech) = research {

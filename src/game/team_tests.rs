@@ -58,7 +58,7 @@ fn teams_persist_share_sight_and_grant_completed_technology_eurekas() {
         .contains(&crate::name!("pottery")));
     assert_eq!(
         game.players[1].research_progress,
-        0.4 * game.tech_cost("pottery")
+        Game::boost_amount(game.tech_cost("pottery"), 0.4)
     );
     assert!(!game.players[2]
         .boosted_techs

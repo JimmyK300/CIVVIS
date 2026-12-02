@@ -16,6 +16,42 @@ impl Game {
     /// Eureka/inspiration fraction (China's Dynastic Cycle: 50% vs 40%).
     /// Boost grant for a named node, for callers that only know the node
     /// (steals, goody huts, and applying a stored boost on selection).
+    /// A Eureka or Inspiration in points (read from the game binary, see
+    /// binary_rules.md P2.3): with c the node's cost now (whole points) and
+    /// p its boost percent, `base = floor(p x c / 100)`, the ratio
+    /// `floor(256 x base / c) / 256`, and the amount `floor(ratio x c)`. That
+    /// is usually one below 40%: 25 -> 9, 40 -> 15, 50 -> 19, 80 -> 31. Not
+    /// checked against a log (the owner's logs record no boost amounts).
+    pub fn boost_amount(cost: f64, fraction: f64) -> f64 {
+        let c = cost.round().max(1.0) as i64;
+        let percent = (fraction * 100.0).round() as i64;
+        let base = percent * c / 100;
+        let ratio = 256 * base / c;
+        (ratio * 100 * c / 25_600) as f64
+    }
+
+    /// Pay `name`'s boost to `pid` into that node's own progress, at its cost
+    /// now and never past that cost: the node under way, or a node left
+    /// part-way (its bank). A node never started is paid when it starts.
+    pub(super) fn pay_node_boost(&mut self, pid: usize, name: &str, techs: bool) {
+        let fraction = self.node_boost_frac(pid, name, techs);
+        let cost = if techs { self.tech_cost(name) } else { self.civic_cost(name) };
+        let amount = Self::boost_amount(cost, fraction);
+        let key = Name::new(name);
+        let player = &mut self.players[pid];
+        let current = if techs { player.research.as_deref() } else { player.civic.as_deref() };
+        let progress = if current == Some(name) {
+            if techs { &mut player.research_progress } else { &mut player.civic_progress }
+        } else {
+            let banks = if techs { &mut player.research_banks } else { &mut player.civic_banks };
+            match banks.get_mut(&key) {
+                Some(bank) => bank,
+                None => return,
+            }
+        };
+        *progress += amount.min((cost - *progress).max(0.0));
+    }
+
     pub(super) fn node_boost_frac(&self, pid: usize, name: &str, techs: bool) -> f64 {
         let tree = if techs {
             &self.rules.techs
@@ -73,20 +109,14 @@ impl Game {
             if cands.is_empty() {
                 return;
             }
-            let (name, cost) = cands[self.rng.below(cands.len())];
-            let f = self.node_boost_frac(pid, &name, techs);
+            let (name, _cost) = cands[self.rng.below(cands.len())];
             let p = &mut self.players[pid];
             if techs {
                 p.boosted_techs.insert(Name::new(&name));
-                if p.research.as_deref() == Some(name.as_str()) {
-                    p.research_progress += f * cost;
-                }
             } else {
                 p.boosted_civics.insert(Name::new(&name));
-                if p.civic.as_deref() == Some(name.as_str()) {
-                    p.civic_progress += f * cost;
-                }
             }
+            self.pay_node_boost(pid, &name, techs);
         }
     }
 
@@ -109,14 +139,9 @@ impl Game {
                         .contains(&Name::new(technology))
             })
             .collect();
-        let cost = self.tech_cost(technology);
         for recipient in recipients {
-            let fraction = self.node_boost_frac(recipient, technology, true);
-            let player = &mut self.players[recipient];
-            player.boosted_techs.insert(Name::new(technology));
-            if player.research.as_deref() == Some(technology) {
-                player.research_progress += fraction * cost;
-            }
+            self.players[recipient].boosted_techs.insert(Name::new(technology));
+            self.pay_node_boost(recipient, technology, true);
             self.note(
                 recipient,
                 "Science",
@@ -205,12 +230,9 @@ impl Game {
                 continue;
             }
             if self.boost_met(pid, &b) {
-                let f = self.boost_frac(pid, &b);
-                let p = &mut self.players[pid];
-                p.boosted_techs.insert(Name::new(&name));
-                if p.research.as_deref() == Some(name.as_str()) {
-                    p.research_progress += f * cost;
-                }
+                let _ = (cost, b);
+                self.players[pid].boosted_techs.insert(Name::new(&name));
+                self.pay_node_boost(pid, &name, true);
                 self.dedication_trigger(pid, "eureka", 1);
             }
         }
@@ -227,12 +249,9 @@ impl Game {
                 continue;
             }
             if self.boost_met(pid, &b) {
-                let f = self.boost_frac(pid, &b);
-                let p = &mut self.players[pid];
-                p.boosted_civics.insert(Name::new(&name));
-                if p.civic.as_deref() == Some(name.as_str()) {
-                    p.civic_progress += f * cost;
-                }
+                let _ = (cost, b);
+                self.players[pid].boosted_civics.insert(Name::new(&name));
+                self.pay_node_boost(pid, &name, false);
                 self.dedication_trigger(pid, "inspiration", 1);
             }
         }

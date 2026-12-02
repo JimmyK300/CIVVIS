@@ -77,12 +77,9 @@ impl Game {
                 })
                 .map(|(node, tech)| (*node, game_speed.scale(tech.cost)))
                 .collect();
-            for (node, cost) in boosts {
-                let fraction = self.node_boost_frac(pid, &node, true);
+            for (node, _cost) in boosts {
                 self.players[pid].boosted_techs.insert(Name::new(&node));
-                if self.players[pid].research.as_deref() == Some(node.as_str()) {
-                    self.players[pid].research_progress += fraction * cost;
-                }
+                self.pay_node_boost(pid, &node, true);
             }
         }
         self.complete_random_nodes(pid, effect("free_random_techs") as usize, true);
@@ -100,12 +97,9 @@ impl Game {
                 .map(|(node, civic)| (*node, game_speed.scale(civic.cost)))
                 .collect();
             if !candidates.is_empty() {
-                let (node, cost) = candidates[self.rng.below(candidates.len())];
+                let (node, _cost) = candidates[self.rng.below(candidates.len())];
                 self.players[pid].boosted_civics.insert(Name::new(&node));
-                if self.players[pid].civic.as_deref() == Some(node.as_str()) {
-                    self.players[pid].civic_progress +=
-                        self.node_boost_frac(pid, &node, false) * cost;
-                }
+                self.pay_node_boost(pid, &node, false);
             }
         }
 
