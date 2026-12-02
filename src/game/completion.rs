@@ -260,6 +260,32 @@ impl Game {
         self.complete_item(pid, cid, item)
     }
 
+    /// Complete an item a saved game shows as already built. A district is
+    /// placed on its saved plot even where today's placement model refuses
+    /// it: the save is authoritative, and a site can stop qualifying after
+    /// the district was placed (a Campus placed on Horses before Animal
+    /// Husbandry revealed them). The plot must still be one of the city's,
+    /// within three tiles and free of another district. Everything else
+    /// completes as [`Self::complete_item_now`].
+    pub fn complete_saved_item(&mut self, pid: usize, cid: u32, item: &Item) -> bool {
+        let Item::District { district, pos } = item else {
+            return self.complete_item(pid, cid, item);
+        };
+        let city = &self.cities[&cid];
+        let free = self.map.tiles.get(pos).is_some_and(|tile| tile.district.is_none());
+        if !city.owned_tiles.contains(pos) || *pos == city.pos || self.wdist(*pos, city.pos) > 3 || !free {
+            return false;
+        }
+        let previous = self.host_district_sites.clone();
+        Arc::make_mut(&mut self.host_district_sites)
+            .entry(cid)
+            .or_default()
+            .insert(*district, BTreeSet::from([*pos]));
+        let ok = self.complete_item(pid, cid, item);
+        self.host_district_sites = previous;
+        ok
+    }
+
     pub(super) fn complete_item(&mut self, pid: usize, cid: u32, item: &Item) -> bool {
         match item {
             Item::Formation { unit, formation } => {

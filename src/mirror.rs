@@ -3576,7 +3576,7 @@ fn completed_strategic_projects(
 ///
 /// Only ever removes, so it cannot invent a node: whatever it returns was already in
 /// CIVVIS's own ruleset.
-fn civvis_node_name<T>(
+pub fn civvis_node_name<T>(
     table: &crate::specmap::SpecMap<T>,
     civ6: &str,
     prefix: &str,
@@ -6087,6 +6087,33 @@ fn blocked_pantheons_from(
         .collect()
 }
 
+/// A Civilization VI project type name as the CIVVIS project, or None.
+/// Firaxis's repeatable district grants use implementation names
+/// (`PROJECT_ENHANCE_DISTRICT_CAMPUS`) where CIVVIS keeps the player-facing
+/// ones (`campus_research_grants`).
+pub fn civvis_project_name(rules: &crate::rules::Rules, civ6: &str) -> Option<String> {
+    let project_alias = match civ6.to_ascii_uppercase().as_str() {
+        "PROJECT_ENHANCE_DISTRICT_CAMPUS" => Some("campus_research_grants"),
+        "PROJECT_ENHANCE_DISTRICT_HOLY_SITE" => Some("holy_site_prayers"),
+        "PROJECT_ENHANCE_DISTRICT_COMMERCIAL_HUB" => Some("commercial_hub_investment"),
+        "PROJECT_ENHANCE_DISTRICT_HARBOR" => Some("harbor_shipping"),
+        "PROJECT_ENHANCE_DISTRICT_ENCAMPMENT" => Some("encampment_training"),
+        "PROJECT_ENHANCE_DISTRICT_INDUSTRIAL_ZONE" => Some("industrial_zone_logistics"),
+        "PROJECT_ENHANCE_DISTRICT_THEATER" => Some("theater_square_festival"),
+        // The three space-race rows `civvis_orders` spells the other way; the
+        // fourth, `PROJECT_TERRESTRIAL_LASER`, reaches its CIVVIS name through
+        // the unique-prefix rule in `civvis_node_name`.
+        "PROJECT_LAUNCH_EXOPLANET_EXPEDITION" => Some("exoplanet_expedition"),
+        "PROJECT_LAUNCH_MARS_BASE" => Some("launch_mars_colony"),
+        "PROJECT_ORBITAL_LASER" => Some("lagrange_laser_station"),
+        _ => None,
+    };
+    project_alias
+        .filter(|name| rules.projects.contains_key(name))
+        .map(str::to_string)
+        .or_else(|| civvis_node_name(&rules.projects, civ6, "PROJECT_"))
+}
+
 /// A Civilization VI production type name as a CIVVIS queue [`Item`].
 ///
 /// ⚠ Returns None rather than guessing. A wrong item would tell CIVVIS a city is
@@ -6138,28 +6165,9 @@ fn civvis_production_item(
     // Firaxis's repeatable district grants use implementation names while
     // CIVVIS keeps their player-facing names. The outbound bridge already
     // translates these seven aliases; mirror the same vocabulary inbound so a
-    // city actively running one never appears idle and gets its queue replaced.
-    let project_alias = match civ6.to_ascii_uppercase().as_str() {
-        "PROJECT_ENHANCE_DISTRICT_CAMPUS" => Some("campus_research_grants"),
-        "PROJECT_ENHANCE_DISTRICT_HOLY_SITE" => Some("holy_site_prayers"),
-        "PROJECT_ENHANCE_DISTRICT_COMMERCIAL_HUB" => Some("commercial_hub_investment"),
-        "PROJECT_ENHANCE_DISTRICT_HARBOR" => Some("harbor_shipping"),
-        "PROJECT_ENHANCE_DISTRICT_ENCAMPMENT" => Some("encampment_training"),
-        "PROJECT_ENHANCE_DISTRICT_INDUSTRIAL_ZONE" => Some("industrial_zone_logistics"),
-        "PROJECT_ENHANCE_DISTRICT_THEATER" => Some("theater_square_festival"),
-        // The three space-race rows `civvis_orders` spells the other way; the
-        // fourth, `PROJECT_TERRESTRIAL_LASER`, reaches its CIVVIS name through
-        // the unique-prefix rule in `civvis_node_name`.
-        "PROJECT_LAUNCH_EXOPLANET_EXPEDITION" => Some("exoplanet_expedition"),
-        "PROJECT_LAUNCH_MARS_BASE" => Some("launch_mars_colony"),
-        "PROJECT_ORBITAL_LASER" => Some("lagrange_laser_station"),
-        _ => None,
-    };
-    if let Some(name) = project_alias
-        .filter(|name| rules.projects.contains_key(name))
-        .map(str::to_string)
-        .or_else(|| civvis_node_name(&rules.projects, civ6, "PROJECT_"))
-    {
+    // city actively running one never appears idle and gets its queue replaced
+    // (`civvis_project_name`).
+    if let Some(name) = civvis_project_name(rules, civ6) {
         return Some(crate::game::Item::Project {
             project: crate::name::Name::new(&name),
         });

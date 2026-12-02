@@ -394,6 +394,12 @@ impl Game {
                 rys.faith += self.policy_effect(city.owner, crate::name!("trade_faith"));
                 rys.food +=
                     self.governor_effect(dc.owner, dc.id, crate::name!("incoming_trade_food"));
+                // BBG's Magnus (Expedition) also pays the origin production.
+                rys.production += self.governor_effect(
+                    dc.owner,
+                    dc.id,
+                    crate::name!("incoming_trade_production"),
+                );
                 if !domestic
                     && self.city_has_active_district_family(city, crate::name!("holy_site"))
                 {

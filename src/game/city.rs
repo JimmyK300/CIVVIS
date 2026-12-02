@@ -1391,6 +1391,28 @@ impl Game {
             yields.gold +=
                 self.governor_effect(pid, city.id, crate::name!("unimproved_feature_gold"));
         }
+        // BBG's Liang: Agriculture / Zoning Commissioner pay +1 Food / +1
+        // Production on a plot with an improvement and a resource
+        // (`BBG_PLOT_HAS_IMPROVED_RESOURCE`) or on a city centre settled on a
+        // resource (`BBG_PLOT_HAS_SETTLED_RESOURCE`); Reinforced
+        // Infrastructure +1 Production on floodplains and volcanic soil.
+        let visible_resource = tile
+            .resource
+            .as_deref()
+            .is_some_and(|resource| self.resource_visible_to(pid, resource));
+        if !tile.pillaged && visible_resource && (tile.improvement.is_some() || pos == city.pos) {
+            yields.food +=
+                self.governor_effect(pid, city.id, crate::name!("improved_resource_food"));
+            yields.production +=
+                self.governor_effect(pid, city.id, crate::name!("improved_resource_production"));
+        }
+        if is_floodplain || tile.feature.as_deref() == Some("volcanic_soil") {
+            yields.production += self.governor_effect(
+                pid,
+                city.id,
+                crate::name!("floodplain_volcanic_production"),
+            );
+        }
         if !tile.pillaged
             && matches!(
                 tile.improvement.as_deref(),

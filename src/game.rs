@@ -13308,6 +13308,75 @@ impl Game {
         self.governor_effect(pid, cid, crate::name!("settler_no_population")) <= 0.0
     }
 
+    /// Seat a city-state a saved game has, with no cities, and give it the
+    /// envoys the save's log shows: `envoys` from `pid` and `rival_envoys`
+    /// from `rival` (one seat standing for every other civilization, so the
+    /// engine's suzerain rule sees the strongest competitor). For loading a
+    /// save's state: the city-state's type and Suzerain bonuses reach `pid`'s
+    /// cities through the engine's own rules. Returns the new seat.
+    pub fn load_saved_city_state(
+        &mut self,
+        name: &str,
+        pid: usize,
+        envoys: i64,
+        rival: usize,
+        rival_envoys: i64,
+    ) -> Result<usize, String> {
+        if !self.rules.city_states.roster.iter().any(|seat| seat.name == name) {
+            return Err(format!("city-state {name} not in rules"));
+        }
+        if pid == rival || pid >= self.players.len() || rival >= self.players.len() {
+            return Err("bad seats".to_string());
+        }
+        let id = self.players.len();
+        self.players.push(Player::new(id, name, true));
+        for (seat, n) in [(pid, envoys), (rival, rival_envoys)] {
+            if n > 0 {
+                self.players[seat].envoys.push((id, n));
+                self.players[seat].met.insert(id);
+                self.players[id].met.insert(seat);
+            }
+        }
+        Ok(id)
+    }
+
+    /// Put a governor where a saved game has it: assigned to `cid`, with
+    /// these promotions, established or still on its way. For loading a
+    /// save's state, not for play (no titles are spent and nothing is
+    /// checked against the promotion tree). An established governor counts
+    /// as assigned on turn 0, so it is established from the establish time
+    /// on. Returns the promotions this ruleset does not know; they are kept
+    /// on the roster but grant nothing.
+    pub fn load_saved_governor(
+        &mut self,
+        pid: usize,
+        governor: &str,
+        cid: u32,
+        promotions: &[String],
+        established: bool,
+    ) -> Result<Vec<String>, String> {
+        let Some(spec) = self.rules.governors.get(governor) else {
+            return Err(format!("governor {governor} not in rules"));
+        };
+        if !self.cities.contains_key(&cid) {
+            return Err(format!("no city {cid}"));
+        }
+        let unknown: Vec<String> = promotions
+            .iter()
+            .filter(|promotion| !spec.promotions.contains_key(promotion.as_str()))
+            .cloned()
+            .collect();
+        let state = GovernorState {
+            city: Some(cid),
+            assigned_turn: if established { 0 } else { self.turn + 10_000 },
+            disabled_until: 0,
+            promotions: promotions.iter().cloned().collect(),
+        };
+        self.players[pid].governor_roster.insert(governor.to_string(), state);
+        self.sync_governor_cities(pid);
+        Ok(unknown)
+    }
+
     fn sync_governor_cities(&mut self, pid: usize) {
         let mut cities: Vec<u32> = self.players[pid]
             .governor_roster

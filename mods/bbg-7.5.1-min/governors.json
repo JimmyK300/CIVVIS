@@ -1,0 +1,54 @@
+{
+ "liang": {
+  "promotions": {
+   "agriculture": {
+    "effects": {
+     "improved_resource_food": 1
+    },
+    "note": "BBG: BBG_LIANG_AGRICULTURE_FOOD_IMPROVED / _CITYCENTER",
+    "tier": 1
+   },
+   "reinforced_infrastructure": {
+    "effects": {
+     "disaster_immunity": 1,
+     "floodplain_volcanic_production": 1
+    },
+    "note": "BBG: BBG_REINFORCED_INFRASTRUCTURE_FLOODPLAINS_PROD / _VOLCANO_PROD",
+    "tier": 1
+   },
+   "zoning_commissioner": {
+    "effects": {
+     "district_production_pct": null,
+     "improved_resource_production": 1
+    },
+    "note": "BBG: BBG_LIANG_PROD_RESOURCES_IMPROVED / _CITYCENTER",
+    "tier": 2
+   }
+  }
+ },
+ "magnus": {
+  "effects": {
+   "harvest_pct": 40
+  },
+  "note": "BBG: Groundbreaker (the level-0 promotion) GROUNDBREAKER_BONUS_HARVEST_YIELDS 40",
+  "promotions": {
+   "expedition": {
+    "effects": {
+     "growth_pct": 20,
+     "incoming_trade_food": 1,
+     "incoming_trade_production": 1
+    },
+    "note": "BBG: SURPLUS_LOGISTICS_EXTRA_GROWTH 20, SURPLUS_LOGISTICS_TRADE_ROUTE_FOOD 1, BBG_MAGNUS_DOMESTIC_TRADE_ROUTE_PROD 1 (domestic routes ending here)",
+    "tier": 1
+   },
+   "surplus_logistics": {
+    "effects": {
+     "growth_pct": null,
+     "incoming_trade_food": null
+    },
+    "note": "BBG: +20% production toward units, buildings and districts here (BBG_MAGNUS_ADJUST_*_PRODUCTION): not modelled",
+    "tier": 2
+   }
+  }
+ }
+}
