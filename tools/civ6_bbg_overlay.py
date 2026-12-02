@@ -144,6 +144,32 @@ def generate(cache: Path, install: Path) -> tuple[dict[str, dict], dict]:
             else:
                 yields.pop(y, None)
         files["resources"][key] = {"yields": yields}
+    # Technology costs and eras (BBG sql/Base/base.sql: The Wheel to Classical
+    # at 120, Advanced Ballistics an era earlier at 1370, every tech after
+    # the Classical era x1.05): the cache's Technologies against data/techs.json.
+    con = sqlite3.connect(cache.resolve().as_uri() + "?mode=ro", uri=True)
+    era_index = {e: i - 1 for e, i in con.execute("select EraType, ChronologyIndex from Eras")}
+    engine_techs = json.loads((ROOT / "data/techs.json").read_text(encoding="utf-8"))
+    tech_alias = {"the_wheel": "wheel"}
+    files["techs"] = {}
+    for tech, cost, era in con.execute("select TechnologyType, Cost, EraType from Technologies"):
+        key = tech.split("_", 1)[1].lower()
+        key = tech_alias.get(key, key)
+        spec = engine_techs.get(key)
+        if spec is None:
+            unmapped.append(tech)
+            continue
+        if era == "ERA_FUTURE":
+            # Future techs carry randomized cost columns the validator ties to
+            # the base cost; no replay reaches them.
+            continue
+        row = {}
+        if spec.get("cost") != cost:
+            row["cost"] = cost
+        if spec.get("era") != era_index[era]:
+            row["era"] = era_index[era]
+        if row:
+            files["techs"][key] = row
     # Pantheons the owner's games took, checked by hand against the cache's
     # BeliefModifiers (food/production only; BBG's gold rows are not modelled):
     # BBG deletes GODDESS_OF_THE_HUNT_CAMP_PRODUCTION (sql/Base/Beliefs.sql:334).
