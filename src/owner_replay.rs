@@ -59,6 +59,53 @@ pub struct DecodedCity {
     pub name: Option<String>,
     #[serde(default)]
     pub owner: Option<usize>,
+    /// Plots the city works, the centre included (`city_worked_plots`).
+    #[serde(default)]
+    pub worked: Vec<(i32, i32)>,
+    /// Plots worked through a locked citizen (also worked).
+    #[serde(default)]
+    pub locked: Vec<(i32, i32)>,
+    /// The city's border-culture bank as the save holds it.
+    #[serde(default)]
+    pub border_culture: Option<f64>,
+}
+
+impl DecodedCity {
+    /// Every plot a citizen works (worked and locked), the centre excluded,
+    /// in CIVVIS axial coordinates.
+    pub fn citizen_plots(&self) -> Vec<Pos> {
+        let mut out: Vec<Pos> = Vec::new();
+        for &(x, y) in self.worked.iter().chain(self.locked.iter()) {
+            if (x, y) == (self.x, self.y) {
+                continue;
+            }
+            let pos = crate::hex::offset_to_axial(x, y);
+            if !out.contains(&pos) {
+                out.push(pos);
+            }
+        }
+        out
+    }
+}
+
+/// Make city `cid` work exactly the decoded citizen plots (the engine's
+/// observed-assignment path, as the live mirror uses), when the decoded
+/// count fits the city's population; otherwise leave the citizen governor
+/// in charge. Returns whether the decoded plots were applied.
+pub fn force_worked_plots(game: &mut Game, cid: u32, city: &DecodedCity) -> bool {
+    let plots = city.citizen_plots();
+    let pop = game.cities.get(&cid).map_or(-1, |c| c.pop);
+    let owned_ok = plots.iter().all(|p| {
+        game.map.tiles.get(p).and_then(|t| t.owner_city) == Some(cid)
+    });
+    let observed = std::sync::Arc::make_mut(&mut game.observed_city_worked_tiles);
+    if plots.len() as i32 == pop && owned_ok {
+        observed.insert(cid, plots);
+        true
+    } else {
+        observed.remove(&cid);
+        false
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -275,10 +322,19 @@ pub fn place_decoded_cities(game: &mut Game, map: &DecodedMap, owner: usize) -> 
             }
         }
         let pop = map.cities.iter().find(|c| c.id == save_id && c.owner == Some(owner)).map(|c| c.population);
+        let decoded = map.cities.iter().find(|c| c.id == save_id && c.owner == Some(owner)).cloned();
         let city = game.cities.get_mut(&cid).unwrap();
         city.owned_tiles = owned;
         if let Some(pop) = pop {
             city.pop = pop;
+        }
+        if let Some(decoded) = decoded {
+            if let Some(bank) = decoded.border_culture {
+                game.cities.get_mut(&cid).unwrap().border_culture = bank;
+            }
+            if !decoded.worked.is_empty() {
+                force_worked_plots(game, cid, &decoded);
+            }
         }
     }
     out

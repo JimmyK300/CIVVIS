@@ -295,7 +295,12 @@ def city_worked_plots(blob: bytes, towns: list[dict], width: int = 96, height: i
         b = struct.unpack_from("<37i", blob, at + 156)
         ring = city_ring_plots(x, y, width, height)
         out[(x, y)] = {"worked": [ring[i] for i, v in enumerate(a) if v],
-                       "locked": [ring[i] for i, v in enumerate(b) if v]}
+                       "locked": [ring[i] for i, v in enumerate(b) if v],
+                       # The city's border-culture bank, 1/256ths: rises by
+                       # the city's culture each turn and drops by a plot's
+                       # cost when the border grows (checked on 35 plot
+                       # acquisitions in three Online games).
+                       "border_culture": struct.unpack_from("<i", blob, at + 385)[0] / 256}
     return out
 
 
@@ -341,7 +346,8 @@ def main(argv: list[str] | None = None) -> int:
     worked = city_worked_plots(blob, towns, args.width, args.height)
     for c in towns:
         if (c["x"], c["y"]) in worked:
-            c["worked"], c["locked"] = worked[(c["x"], c["y"])]["worked"], worked[(c["x"], c["y"])]["locked"]
+            w = worked[(c["x"], c["y"])]
+            c["worked"], c["locked"], c["border_culture"] = w["worked"], w["locked"], w["border_culture"]
     terrain = collections.Counter(t["terrain"] for t in tiles)
     print(f"{len(tiles)} plots, {len(towns)} cities; state stream {len(blob)} bytes")
     for name, n in terrain.most_common():

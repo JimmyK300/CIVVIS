@@ -11,12 +11,22 @@
 //! city, the production its end of turn added (City_BuildQueue.csv's row).
 //!
 //!   owner_replay --map map01.json --script script.json --turns 30 \
-//!       [--speed online] [--difficulty deity] > replay.jsonl
+//!       [--speed online] [--difficulty deity] [--mods mods/bbg-7.5.1-min] \
+//!       [--worked DIR] > replay.jsonl
+//!
+//! --mods   rule overlays (comma-separated), loaded before the game exists;
+//!          the BBG overlay also switches on its engine rules.
+//! --worked a folder of decoded saves (`mapNN.json` per turn, with each
+//!          city's `worked`/`locked` plots): on turn N every city at a decoded
+//!          city's plot works exactly the decoded plots when their count fits
+//!          its population (the owner's tile choices are in the saves, not
+//!          the logs); otherwise the citizen governor chooses.
 
 use civvis::game::{Action, Game, GameOptions, Item};
 use civvis::name::Name;
 use civvis::owner_replay::{
-    apply_decoded_map, blank_game, place_decoded_cities, place_unit, teleport_unit, DecodedMap,
+    apply_decoded_map, blank_game, force_worked_plots, place_decoded_cities, place_unit,
+    teleport_unit, DecodedMap,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -31,6 +41,28 @@ struct Script {
     /// Techs known (for --state).
     #[serde(default)]
     techs: Vec<String>,
+    /// Civics known (for --state).
+    #[serde(default)]
+    civics: Vec<String>,
+    /// Items the save's cities have already completed (for --state):
+    /// districts and wonders with their plots, buildings.
+    #[serde(default)]
+    items: Vec<Produce>,
+    /// Government and policy cards in force (for --state; cards inferred).
+    #[serde(default)]
+    government: Option<String>,
+    #[serde(default)]
+    policies: Vec<String>,
+    /// Trade routes running (for --state), origin and destination plots.
+    #[serde(default)]
+    routes: Vec<Route>,
+    /// Pantheon belief already founded (for --state).
+    #[serde(default)]
+    pantheon: Option<String>,
+    /// What each city produces this turn (for --state): its per-item
+    /// production multiplier is printed (policy cards like Colonization).
+    #[serde(default)]
+    producing: Vec<Produce>,
     #[serde(default)]
     turns: BTreeMap<u32, TurnScript>,
 }
@@ -62,6 +94,41 @@ struct TurnScript {
     /// Policy cards slotted this turn (the log carries no card ids: inferred).
     #[serde(default)]
     policies: Vec<String>,
+    /// Trade routes the owner started this turn (origin and destination plots).
+    #[serde(default)]
+    trade: Vec<Route>,
+}
+
+#[derive(Deserialize, Clone)]
+struct Route {
+    origin: (i32, i32),
+    dest: (i32, i32),
+}
+
+/// Start a trade route from `origin` to `dest` (both player 0's cities): an
+/// idle trader of ours is moved to the origin, or one is put there when the
+/// replay has none (its production ran late). Returns (ok, error, supplied).
+fn start_route(game: &mut Game, r: &Route) -> (bool, Option<String>, bool) {
+    let Some(dest) = city_at(game, r.dest.0, r.dest.1) else {
+        return (false, Some("destination is not one of our cities".into()), false);
+    };
+    if city_at(game, r.origin.0, r.origin.1).is_none() {
+        return (false, Some("origin is not one of our cities".into()), false);
+    }
+    let trader = game
+        .units
+        .iter()
+        .find(|(_, u)| u.owner == 0 && u.kind.as_str() == "trader")
+        .map(|(id, _)| *id);
+    let (unit, supplied) = match trader {
+        Some(unit) => {
+            teleport_unit(game, unit, r.origin.0, r.origin.1);
+            (unit, false)
+        }
+        None => (place_unit(game, "trader", 0, r.origin.0, r.origin.1), true),
+    };
+    let res = game.apply(0, &Action::TradeRoute { unit, city: dest });
+    (res.is_ok(), res.err().map(|e| format!("{e:?}")), supplied)
 }
 
 #[derive(Deserialize)]
@@ -252,6 +319,10 @@ fn snapshot(game: &Game) -> Value {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(mods) = arg(&args, "--mods") {
+        let loaded = civvis::mods::activate(&civvis::mods::parse_arg(&mods)).expect("load --mods");
+        eprintln!("mods: {:?}", loaded.iter().map(|m| (&m.name, &m.files)).collect::<Vec<_>>());
+    }
     let map: DecodedMap = serde_json::from_str(
         &std::fs::read_to_string(arg(&args, "--map").expect("--map")).expect("read map"),
     )
@@ -289,7 +360,52 @@ fn main() {
         for t in &script.techs {
             game.players[0].techs.insert(Name::new(&short(t, "TECH_")));
         }
+        // Civics before the cities: a civic-gated founding effect (BBG's
+        // Trajan Monument) is decided when the city is placed.
+        for c in &script.civics {
+            game.players[0].civics.insert(Name::new(&short(c, "CIVIC_")));
+        }
         let placed = place_decoded_cities(&mut game, &map, 0);
+        let mut loaded = vec![];
+        for p in &script.items {
+            let Some(cid) = city_at(&game, p.city.0, p.city.1) else {
+                loaded.push(json!({"item": p.item, "city": p.city, "error": "no city"}));
+                continue;
+            };
+            match item(&game, &p.item, p.at) {
+                Ok(it) => {
+                    let ok = game.complete_item_now(0, cid, &it);
+                    loaded.push(json!({"item": p.item, "city": p.city, "ok": ok}));
+                }
+                Err(why) => loaded.push(json!({"item": p.item, "city": p.city, "error": why})),
+            }
+        }
+        if let Some(belief) = &script.pantheon {
+            game.players[0].faith = game.players[0].faith.max(1_000.0);
+            let r = game.apply(0, &Action::ChoosePantheon { belief: Name::new(&short(belief, "BELIEF_")) });
+            game.players[0].faith = 0.0;
+            loaded.push(json!({"pantheon": belief, "ok": r.is_ok(), "err": r.err().map(|e| format!("{e:?}"))}));
+        }
+        for route in &script.routes {
+            let (ok, err, _) = start_route(&mut game, route);
+            loaded.push(json!({"route": [route.origin, route.dest], "ok": ok, "err": err}));
+        }
+        if let Some(gov) = &script.government {
+            let r = game.apply(0, &Action::Government { government: Name::new(&short(gov, "GOVERNMENT_")) });
+            loaded.push(json!({"government": gov, "ok": r.is_ok(), "err": r.err().map(|e| format!("{e:?}"))}));
+        }
+        for policy in &script.policies {
+            let r = game.apply(0, &Action::SlotPolicy { policy: Name::new(&short(policy, "POLICY_")) });
+            loaded.push(json!({"policy": policy, "ok": r.is_ok(), "err": r.err().map(|e| format!("{e:?}"))}));
+        }
+        // Items and policies change nothing about which plots are worked:
+        // re-apply the decoded assignment (a completed district may sit on a
+        // plot the governor would otherwise have used).
+        for (save_id, cid) in &placed {
+            if let Some(d) = map.cities.iter().find(|c| c.id == *save_id && c.owner == Some(0)) {
+                force_worked_plots(&mut game, *cid, d);
+            }
+        }
         let mut cities = vec![];
         for (save_id, cid) in placed {
             let y = game.city_yields_model(cid);
@@ -297,14 +413,24 @@ fn main() {
             let worked = l.tiles.iter().fold((0.0, 0.0), |a, (_, t)| (a.0 + t.food, a.1 + t.production));
             let c = &game.cities[&cid];
             let (x, yy) = civvis::hex::axial_to_offset(c.pos.0, c.pos.1);
+            let item_mult = script
+                .producing
+                .iter()
+                .find(|p| p.city == (x, yy))
+                .and_then(|p| item(&game, &p.item, p.at).ok())
+                .map(|it| game.item_prod_mult(0, cid, Some(&it)));
             cities.push(json!({"save_id": save_id, "name": c.name, "x": x, "y": yy, "pop": c.pop,
+                "item_mult": item_mult,
                 "total": {"food": y.food, "production": y.production, "science": y.science,
                           "culture": y.culture, "gold": y.gold, "faith": y.faith},
                 "city_level_food": y.food - l.center.food - worked.0,
                 "city_level_production": y.production - l.center.production - worked.1,
+                "forced_worked": game.observed_city_worked_tiles.contains_key(&cid),
+                "amenity_surplus": game.city_amenity_surplus(c),
+                "buildings": c.buildings.iter().map(|b| b.as_str().to_string()).collect::<Vec<_>>(),
                 "ledger": ledger_json(&game, cid)}));
         }
-        println!("{}", json!({"cities": cities}));
+        println!("{}", json!({"cities": cities, "loaded": loaded}));
         return;
     }
     // --food-bias X: the seat's citizen food bias (0 = engine default). The
@@ -323,10 +449,32 @@ fn main() {
     let empty = TurnScript::default();
     let mut want_tech: Option<String> = None;
     let mut want_civic: Option<String> = None;
+    let worked_dir = arg(&args, "--worked");
+    let mut forced_total = (0usize, 0usize);
     while game.turn <= turns {
         let t = game.turn;
         let ts = script.turns.get(&t).unwrap_or(&empty);
         let mut events: Vec<Value> = vec![];
+        // The owner's worked plots for this turn, from the save at its start.
+        let mut forced = vec![];
+        if let Some(dir) = &worked_dir {
+            let path = std::path::Path::new(dir).join(format!("map{t:02}.json"));
+            if let Ok(text) = std::fs::read_to_string(&path) {
+                let decoded: DecodedMap = serde_json::from_str(&text).expect("parse --worked map");
+                for d in decoded.cities.iter().filter(|c| c.owner == Some(0)) {
+                    if let Some(cid) = city_at(&game, d.x, d.y) {
+                        let ok = force_worked_plots(&mut game, cid, d);
+                        forced_total.1 += 1;
+                        forced_total.0 += usize::from(ok);
+                        forced.push(json!({"city": [d.x, d.y], "applied": ok,
+                                           "decoded": d.citizen_plots().len(), "pop": game.cities[&cid].pop}));
+                    }
+                }
+            }
+        }
+        if !forced.is_empty() {
+            events.push(json!({"worked": forced}));
+        }
         let start = snapshot(&game);
         // Foundings: any settler of ours, moved to the logged plot.
         for &(x, y) in &ts.found {
@@ -335,10 +483,16 @@ fn main() {
                 .iter()
                 .find(|(_, u)| u.owner == 0 && u.kind.as_str() == "settler")
                 .map(|(id, _)| *id);
-            let Some(unit) = settler else {
-                events.push(json!({"found": [x, y], "error": "no settler"}));
-                continue;
+            // The log says the owner founded a city here this turn. When the
+            // replay has no settler (its production ran late), one is put on
+            // the plot so the founding still happens; the event says so.
+            let (unit, supplied) = match settler {
+                Some(unit) => (unit, false),
+                None => (place_unit(&mut game, "settler", 0, x, y), true),
             };
+            if supplied {
+                events.push(json!({"found": [x, y], "settler_supplied_by_log": true}));
+            }
             teleport_unit(&mut game, unit, x, y);
             let r = game.apply(0, &Action::FoundCity { unit });
             events.push(json!({"found": [x, y], "ok": r.is_ok(), "err": r.err().map(|e| format!("{e:?}"))}));
@@ -394,6 +548,11 @@ fn main() {
                 let ok = game.apply(0, &Action::Civic { civic: c.clone() }).is_ok();
                 events.push(json!({"civic_default": c.as_str(), "ok": ok}));
             }
+        }
+        for route in &ts.trade {
+            let (ok, err, supplied) = start_route(&mut game, route);
+            events.push(json!({"trade": [route.origin, route.dest], "ok": ok, "err": err,
+                               "trader_supplied_by_log": supplied}));
         }
         for imp in &ts.improve {
             let builder = game
@@ -451,5 +610,8 @@ fn main() {
                               "completed": now != *producing, "production_yield": yield_p}));
         }
         println!("{}", json!({"turn": t, "start": start, "events": events, "end_of_turn": added}));
+    }
+    if worked_dir.is_some() {
+        eprintln!("decoded worked plots applied on {}/{} city-turns", forced_total.0, forced_total.1);
     }
 }

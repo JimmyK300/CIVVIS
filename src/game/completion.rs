@@ -252,6 +252,14 @@ impl Game {
         (true, changed)
     }
 
+    /// Complete `item` in city `cid` now, as if its production had just
+    /// finished. For loaders that rebuild a real game's board (districts,
+    /// buildings and wonders a save already has); ordinary play completes
+    /// items through the turn.
+    pub fn complete_item_now(&mut self, pid: usize, cid: u32, item: &Item) -> bool {
+        self.complete_item(pid, cid, item)
+    }
+
     pub(super) fn complete_item(&mut self, pid: usize, cid: u32, item: &Item) -> bool {
         match item {
             Item::Formation { unit, formation } => {
