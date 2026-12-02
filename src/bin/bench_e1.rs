@@ -66,6 +66,8 @@ struct GameTelemetry {
     banks: usize,
     traders_built: usize,
     max_active_routes: i64,
+    max_routes_to_capital: i64,
+    routes_to_capital_share: f64,
     builders_built: usize,
     settlers_built: usize,
     industrial_zones: usize,
@@ -186,7 +188,11 @@ fn run_single_game(
         diplomatic: false,
         domination: false,
     };
-    opts.experimental_allow_multi_dest_trade_routes = force_multi_route || spec_multi_route;
+    opts.allow_multi_origin_trade_routes = if force_multi_route || spec_multi_route {
+        true
+    } else {
+        true
+    };
 
     let mut g = Game::new_with(opts);
     let mut bot_ai_opt = Some(bot_ai);
@@ -261,6 +267,23 @@ fn run_single_game(
         }
         *prev_trader_stock = cur_trader_stock;
         *max_active_routes = (*max_active_routes).max(active_r);
+        let cap_routes = g
+            .routes
+            .iter()
+            .filter(|r| {
+                r.owner == seat
+                    && g.cities
+                        .get(&r.dest)
+                        .is_some_and(|c| c.owner == seat && c.is_capital)
+            })
+            .count() as i64;
+        if cap_routes > tel.max_routes_to_capital {
+            tel.max_routes_to_capital = cap_routes;
+        }
+        if active_r > 0 {
+            // Track exact active route share into own capital at end of game below.
+            tel.routes_to_capital_share = cap_routes as f64 / active_r as f64;
+        }
 
         if g.world_era == 1 {
             if tel.classical_age.is_empty() {
@@ -606,12 +629,14 @@ fn print_summary(bot: &str, rows: &[GameTelemetry], players: usize, city_states:
 
     println!("\n--- Per-Game Build Totals (mean over {} games) ---", rows.len());
     println!(
-        "  CommHub={:.2}  Market={:.2}  Bank={:.2}  TraderBuilt={:.2} (MaxActiveRoutes={:.2})",
+        "  CommHub={:.2}  Market={:.2}  Bank={:.2}  TraderBuilt={:.2} (MaxActiveRoutes={:.2}, MaxRoutesToCap={:.2}, EndRoutesToCap={:.1}%)",
         rows.iter().map(|r| r.commercial_hubs as f64).sum::<f64>() / n,
         rows.iter().map(|r| r.markets as f64).sum::<f64>() / n,
         rows.iter().map(|r| r.banks as f64).sum::<f64>() / n,
         rows.iter().map(|r| r.traders_built as f64).sum::<f64>() / n,
         rows.iter().map(|r| r.max_active_routes as f64).sum::<f64>() / n,
+        rows.iter().map(|r| r.max_routes_to_capital as f64).sum::<f64>() / n,
+        100.0 * rows.iter().map(|r| r.routes_to_capital_share).sum::<f64>() / n,
     );
     println!(
         "  Builder={:.2}  Settler={:.2}  IZ={:.2}  Campus={:.2} (Lib={:.2}, Uni={:.2})  Theater={:.2}",

@@ -728,10 +728,8 @@ impl AdvancedAi {
             if dest.is_capital {
                 600.0 + yields.food * 20.0 + yields.production * 25.0
             } else {
-                // Note: CIVVIS enforces one active route per destination empire-wide
-                // (`validate_trade_route_destination`), so once the capital already
-                // has an incoming route, subsequent domestic routes feed from/to
-                // other high-district domestic cities.
+                // Fallback domestic destination when trading out of the capital
+                // or when the capital is out of range.
                 220.0 + yields.food * 20.0 + yields.production * 25.0
             }
         } else {

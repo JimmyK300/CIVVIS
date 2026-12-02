@@ -262,7 +262,7 @@ impl Game {
         {
             return Err("destination out of range".into());
         }
-        let dup_route = if self.experimental_allow_multi_dest_trade_routes {
+        let dup_route = if self.allow_multi_origin_trade_routes {
             self.routes.iter().any(|route| {
                 route.owner == pid && route.origin == origin && route.dest == dest
             })
