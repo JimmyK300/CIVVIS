@@ -1289,6 +1289,18 @@
    "type": "trade",
    "latitude": -9.59,
    "longitude": -77.18
+  },
+  {
+   "name": "Lisbon",
+   "type": "trade",
+   "latitude": 38.72,
+   "longitude": -9.14
+  },
+  {
+   "name": "Palenque",
+   "type": "scientific",
+   "latitude": 17.48,
+   "longitude": -92.05
   }
  ]
 }

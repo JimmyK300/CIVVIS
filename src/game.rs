@@ -222,7 +222,7 @@ pub const CIV6_LEADER_POOL: [&str; 50] = [
 /// (Carthage, Stockholm, Seoul, Amsterdam) were city-states in earlier
 /// versions of the game and became playable capitals; they keep their indices
 /// so old saves still resolve, and seat after the shipped forty-eight.
-pub const CITY_STATE_NAMES: [&str; 182] = [
+pub const CITY_STATE_NAMES: [&str; 184] = [
     "Kabul",
     "Geneva",
     "Carthage",
@@ -405,6 +405,8 @@ pub const CITY_STATE_NAMES: [&str; 182] = [
     "Vatican City",
     "Venice",
     "Wolin",
+    "Lisbon",
+    "Palenque",
 ];
 
 // The city-name tables live in `src/game/city_names.rs`: 1,895 lines of
