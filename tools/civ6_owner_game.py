@@ -561,6 +561,7 @@ def districts_from_saves(saves: Path, cache: Path, last_turn: int, human: int = 
     """
     names = save_map.type_names(cache)
     seen: dict[int, dict] = {}
+    wonder_plots: set[tuple[int, int]] = set()
     import struct
     for turn in range(1, last_turn + 1):
         path = saves / f"AutoSave_{turn:04d}.Civ6Save"
@@ -570,6 +571,9 @@ def districts_from_saves(saves: Path, cache: Path, last_turn: int, human: int = 
         raw = save_map.raw_plots(blob, names, 96, 60)
         tiles = save_map.plots(blob, names)
         centres = {(c["x"], c["y"]) for c in save_map.cities(blob, tiles)}
+        # A wonder's plot carries a district id too (verified: game 3's Temple
+        # of Artemis plot was handed to the Government Plaza): not a district.
+        wonder_plots |= {(i % 96, i // 96) for i, t in enumerate(tiles) if t.get("wonder")}
         for index, (_, rec) in enumerate(raw):
             n = save_map.u32(rec, 51)
             tail = rec[(55 if n == 0 else 59 + 20 * n):]
@@ -582,7 +586,7 @@ def districts_from_saves(saves: Path, cache: Path, last_turn: int, human: int = 
             if a not in seen:
                 seen[a] = {"id": a, "x": pos[0], "y": pos[1], "first_save": turn,
                            "city": save_map.u32(tail, 0), "centre": pos in centres}
-    return sorted(seen.values(), key=lambda d: d["id"])
+    return sorted((d for d in seen.values() if (d["x"], d["y"]) not in wonder_plots), key=lambda d: d["id"])
 
 
 GOVERNOR_NAMES = {"GOVERNOR_THE_DEFENDER": "victor", "GOVERNOR_THE_AMBASSADOR": "amani",

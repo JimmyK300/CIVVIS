@@ -334,6 +334,67 @@ def cities(blob: bytes, tiles: list[dict] | None = None, width: int = 96, height
     return out
 
 
+def city_buildings(blob: bytes, names: dict[int, tuple[str, str]], towns: list[dict],
+                   width: int = 96, height: int = 60) -> dict[tuple[int, int], list[tuple[int, int, str]]]:
+    """City plot -> [(x, y, BUILDING_*)] for every building standing in the city, purchases included.
+
+    Within ~20 KB after a city record there are several tables with one
+    6-byte entry per building type (uint32 hash, int16 value), 138 entries in
+    GS + BBG. The second such table holds the plot index (y * width + x) the
+    building stands on, -1 when not built. Verified on g6 (2026-12-02): every
+    City_BuildQueue completion appears in the next save on its district's
+    plot, and the extras are gold purchases (Setia's Market at save 36,
+    Arpinum's at 51, never in the queue log). The first table looks like the
+    item under way (in-progress plots); the third and fourth hold counts."""
+    kinds = {h for h, (_, k) in names.items() if k == "KIND_BUILDING"}
+    wanted = {(c["id"], c["x"], c["y"]) for c in towns}
+    starts = sorted((m.start(), struct.unpack("<I", m.group(1))[0], struct.unpack("<ii", m.group(2) + m.group(3)))
+                    for m in CITY.finditer(blob))
+    out: dict[tuple[int, int], list[tuple[int, int, str]]] = {}
+    for i, (s, cid, (x, y)) in enumerate(starts):
+        if (cid, x, y) not in wanted or (x, y) in out:
+            continue
+        end = min(starts[i + 1][0] if i + 1 < len(starts) else s + 30000, s + 30000)
+        tables, off = [], s
+        while off < end and len(tables) < 2:
+            n = 0
+            while off + 6 * n + 6 <= len(blob) and struct.unpack_from("<I", blob, off + 6 * n)[0] in kinds:
+                n += 1
+            if n >= 100:
+                tables.append(off)
+                off += 6 * n
+            else:
+                off += 1
+        if len(tables) < 2:
+            continue
+        off, rows = tables[1], []
+        while off + 6 <= len(blob) and struct.unpack_from("<I", blob, off)[0] in kinds:
+            plot = struct.unpack_from("<h", blob, off + 4)[0]
+            if plot != -1:
+                rows.append((plot % width, plot // width, names[struct.unpack_from("<I", blob, off)[0]][0]))
+            off += 6
+        out[(x, y)] = rows
+    return out
+
+
+def known_types(blob: bytes, names: dict[int, tuple[str, str]], kind: str = "KIND_TECH") -> list[list[str]]:
+    """Per player (in seat order, player 0 first), the techs (KIND_TECH) or civics
+    (KIND_CIVIC) known: a uint32 count of every type then (uint32 hash, uint8
+    known) entries. Verified: player 0's counts in save T+1 equal
+    Player_Stats' turn-T counts on every turn of six games but two."""
+    hashes = {h for h, (_, k) in names.items() if k == kind}
+    pattern, count, out, i = struct.pack("<I", len(hashes)), len(hashes), [], 0
+    while (i := blob.find(pattern, i)) >= 0:
+        if i + 4 + 5 * count <= len(blob) and all(
+                struct.unpack_from("<I", blob, i + 4 + 5 * k)[0] in hashes for k in range(count)):
+            out.append([names[struct.unpack_from("<I", blob, i + 4 + 5 * k)[0]][0]
+                        for k in range(count) if blob[i + 8 + 5 * k] == 1])
+            i += 4 + 5 * count
+        else:
+            i += 1
+    return out
+
+
 def city_ring_plots(x: int, y: int, width: int = 96, height: int = 60) -> list[tuple[int, int] | None]:
     """The 37 plots of a city's work area in the save's own index order."""
     out: list[tuple[int, int] | None] = [(x, y)]
