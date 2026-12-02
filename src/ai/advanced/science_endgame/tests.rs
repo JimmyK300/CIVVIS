@@ -24,6 +24,9 @@ fn board() -> (Game, u32, u32) {
         .science_projects
         .extend(LAUNCHES.into_iter().map(str::to_owned));
     for &city in &cities {
+        // Established size-12 cities, not this turn's foundings (a city stores
+        // no production on its founding turn; see `City::founded_turn`).
+        g.cities.get_mut(&city).unwrap().founded_turn = None;
         g.cities.get_mut(&city).unwrap().pop = 12;
         pad(&mut g, city);
         production(&mut g, city, 50.0);
