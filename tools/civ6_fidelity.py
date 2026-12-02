@@ -950,6 +950,15 @@ def project_units(database: Database) -> dict[str, dict]:
         # player actually pays, so the two numbers are not comparable.
         if truthy(row.get("MustPurchase")):
             del entry["cost"]
+        # How the price grows: per earlier copy (Settler +30, Builder +4, Spy
+        # +75, religious units on their Faith price) or with game progress
+        # (Trader up to +400%). Unread until 2026-12-02, which is how a flat
+        # Trader and a flat Spy survived in data/units.json.
+        model = row.get("CostProgressionModel")
+        if model == "COST_PROGRESSION_PREVIOUS_COPIES":
+            entry["cost_progression_per_copy"] = number(row.get("CostProgressionParam1"))
+        elif model == "COST_PROGRESSION_GAME_PROGRESS":
+            entry["cost_progression_max_pct"] = number(row.get("CostProgressionParam1"))
         projected[slug(row["UnitType"], "UNIT_")] = entry
     return projected
 
@@ -2347,6 +2356,8 @@ UNIT_DEFAULTS = {
     "wmd_capable": False,
     "upgrade_to": None,
     "obsolete_tech": None,
+    "cost_progression_per_copy": 0,
+    "cost_progression_max_pct": 0,
 }
 
 # Every column of the shipped `Units` table, and what this audit does with it.
@@ -2358,7 +2369,7 @@ UNIT_COLUMNS_PROJECTED = {
     "UnitType", "Cost", "Maintenance", "BaseMoves", "BaseSightRange", "Combat",
     "RangedCombat", "Bombard", "Range", "BuildCharges", "SpreadCharges",
     "ReligiousHealCharges", "ZoneOfControl", "WMDCapable", "ReligiousStrength",
-    "MandatoryObsoleteTech", "MustPurchase",
+    "MandatoryObsoleteTech", "MustPurchase", "CostProgressionModel", "CostProgressionParam1",
 }
 UNIT_COLUMNS_NOT_AUDITED = {
     # Presentation or AI tuning: no rule of play.
@@ -2368,6 +2379,9 @@ UNIT_COLUMNS_NOT_AUDITED = {
     "ImmediatelyName": "naming prompt",
     # Carried in data/units.json under the name shown; not compared here.
     "Domain": "units.json domain", "PromotionClass": "units.json promotion_class",
+    # Expansion1_Units.xml (both expansions) spells one row's attribute DOMAIN=;
+    # the game reads it as Domain, so it is the same column.
+    "DOMAIN": "upper-case spelling of Domain in Expansion1_Units.xml",
     "PrereqTech": "units.json tech", "PrereqCivic": "units.json civic",
     "PrereqDistrict": "units.json requires_district",
     "StrategicResource": "units.json requires_resource",
@@ -2382,8 +2396,7 @@ UNIT_COLUMNS_NOT_AUDITED = {
     "LaunchInquisition": "not audited", "RequiresInquisition": "not audited",
     "ReligionEvictPercent": "not audited", "ExtractsArtifacts": "not audited",
     "CanCapture": "not audited", "CanRetreatWhenCaptured": "not audited",
-    "AllowBarbarians": "not audited", "CostProgressionModel": "not audited",
-    "CostProgressionParam1": "not audited", "InitialLevel": "not audited",
+    "AllowBarbarians": "not audited", "InitialLevel": "not audited",
     "NumRandomChoices": "not audited", "LeaderType": "not audited",
     "CanTrain": "not audited", "PurchaseYield": "not audited",
     "Stackable": "not audited", "AirSlots": "not audited",
