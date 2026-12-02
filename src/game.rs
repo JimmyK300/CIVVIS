@@ -13893,16 +13893,6 @@ impl Game {
         base + if era == 0 { -3 } else { 0 } + cities - 5 * past_dark + 5 * past_golden
     }
 
-    fn normal_age_threshold(era: usize, cities: i64, past_dark: i64, past_golden: i64) -> i64 {
-        Self::normal_age_threshold_for_speed(
-            GameSpeed::Standard,
-            era,
-            cities,
-            past_dark,
-            past_golden,
-        )
-    }
-
     /// Era minimum and maximum turn bounds for `speed`: `ERA_MINIMUM_TURNS`
     /// (40) and `ERA_MAXIMUM_TURNS` (60) times the speed's cost multiplier
     /// (`GameSpeeds.CostMultiplier`: 50 / 67 / 100 / 150 / 300), truncated.

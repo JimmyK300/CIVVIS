@@ -452,21 +452,6 @@ impl Game {
         base + if era == 0 { -3 } else { 0 } + cities - 5 * past_dark + 5 * past_golden
     }
 
-    pub(super) fn golden_age_threshold(
-        era: usize,
-        cities: i64,
-        past_dark: i64,
-        past_golden: i64,
-    ) -> i64 {
-        Self::golden_age_threshold_for_speed(
-            crate::setup::GameSpeed::Standard,
-            era,
-            cities,
-            past_dark,
-            past_golden,
-        )
-    }
-
     /// The era a wonder belongs to: the era of its unlocking node.
     pub(super) fn wonder_era(&self, wonder: &str) -> usize {
         let spec = &self.rules.wonders[wonder];
