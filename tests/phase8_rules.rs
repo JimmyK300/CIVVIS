@@ -3,7 +3,7 @@
 //! each pinned with numbers from that report or from the owner's Online logs.
 //! One test per rule. BBG values stay in the overlay and its switch.
 
-use civvis::game::{Game, GameOptions};
+use civvis::game::{Game, GameOptions, Item};
 use civvis::name::Name;
 
 fn game() -> Game {
@@ -86,4 +86,86 @@ fn luxuries_go_to_the_highest_ranked_cities_by_amenities_less_population() {
     }
     assert_eq!(got, expected, "local Amenities {local:?}");
     assert_eq!(got[4], 0, "the population-7 city is ranked last and gets none");
+}
+
+fn one_city() -> (Game, u32) {
+    let mut g = game();
+    let spot = sites(&g, 1)[0];
+    let cid = g.place_city(0, spot, None);
+    g.cities.get_mut(&cid).unwrap().founded_turn = None;
+    (g, cid)
+}
+
+/// Rule 2a: overflow lasts one production step and is capped at this turn's
+/// production less what the item still needed; it reaches the next item
+/// with that item's multiplier. (The owner's log: 190 of 190 testable
+/// completions fit the cap, 0 the uncapped reading.)
+#[test]
+fn overflow_is_capped_by_what_the_item_still_needed_and_lasts_one_turn() {
+    let (mut g, cid) = one_city();
+    let monument = Item::Building { building: Name::new("monument") };
+    let cost = g.item_cost_for_city(0, cid, &monument);
+    let p = g.city_yields(cid).production;
+    assert!(p >= 2.0, "the fixture city makes some Production ({p})");
+    {
+        let c = g.cities.get_mut(&cid).unwrap();
+        c.queue = vec![monument, Item::Building { building: Name::new("granary") }];
+        c.production = cost - 1.0;
+        c.production_overflow = 0.0;
+    }
+    g.run_city_turn(0, cid);
+    let c = &g.cities[&cid];
+    assert!(c.buildings.contains(&Name::new("monument")));
+    assert_eq!(c.production, 0.0, "the excess over the cost is not progress");
+    assert!((c.production_overflow - (p - 1.0)).abs() < 1e-9, "p - 1 = {}", c.production_overflow);
+    let granary = Item::Building { building: Name::new("granary") };
+    let m = g.item_prod_mult(0, cid, Some(&granary));
+    let p2 = g.city_yields(cid).production;
+    g.run_city_turn(0, cid);
+    let c = &g.cities[&cid];
+    assert!((c.production - (p2 + p - 1.0) * m).abs() < 1e-9);
+    assert_eq!(c.production_overflow, 0.0, "spent once, not carried again");
+}
+
+/// Rule 2b: an empty queue banks the turn's production as overflow.
+#[test]
+fn an_empty_queue_banks_the_turn_as_overflow() {
+    let (mut g, cid) = one_city();
+    g.cities.get_mut(&cid).unwrap().queue.clear();
+    let p = g.city_yields(cid).production;
+    g.run_city_turn(0, cid);
+    assert!((g.cities[&cid].production_overflow - p).abs() < 1e-9);
+}
+
+/// Rule 2c: a chop pays `SpeedScale(c + ((c x 1000/100 - c) x P) / 100)`, P
+/// the farther tree's whole percent: a Forest at Online with 16 of 61 civics
+/// (P = 26) pays 33, as g4b's chops into Settlers logged (33 x 1.5 = 49.5).
+/// It lands at once with the held overflow, times the item's multiplier.
+#[test]
+fn a_chop_pays_by_game_progress_and_lands_at_once_with_the_held_overflow() {
+    let (mut g, cid) = one_city();
+    assert_eq!(g.rules.civics.len(), 61);
+    let civics: Vec<Name> = g.rules.civics.keys().copied().take(16).collect();
+    g.players[0].techs.clear();
+    g.players[0].civics = civics.into_iter().collect();
+    assert_eq!(g.builder_removal_amount(0, cid, 20.0, false), 33.0);
+    assert_eq!(g.builder_removal_amount(0, cid, 10.0, false), 16.0, "jungle 10 + 23, halved");
+    // A Granary (32 at Online) still needing 22: 4 held + 33 lands at once,
+    // the Granary completes this turn, and the next overflow is the lump less
+    // what was needed, 33 - 22 = 11 (the held 4 does not carry on).
+    let granary = Item::Building { building: Name::new("granary") };
+    assert_eq!(g.item_cost_for_city(0, cid, &granary), 32.0);
+    assert_eq!(g.item_prod_mult(0, cid, Some(&granary)), 1.0);
+    {
+        let c = g.cities.get_mut(&cid).unwrap();
+        c.queue = vec![granary];
+        c.production = 10.0;
+        c.production_overflow = 4.0;
+    }
+    g.add_lump_production(0, cid, 33.0);
+    let c = &g.cities[&cid];
+    assert!(c.buildings.contains(&Name::new("granary")));
+    assert!(c.queue.is_empty());
+    assert_eq!(c.production, 0.0);
+    assert_eq!(c.production_overflow, 11.0);
 }

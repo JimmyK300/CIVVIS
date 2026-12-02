@@ -446,13 +446,13 @@ fn magnus_executes_harvest_logistics_resources_power_and_integration() {
         tile.improvement = None;
     }
     let builder = game.spawn_test_unit("builder", 0, harvest);
-    let production = game.cities[&city].production;
+    let held = |game: &Game| game.cities[&city].production + game.cities[&city].production_overflow;
+    let production = held(&game);
+    let expected = game.builder_removal_amount(0, city, 20.0, false)
+        * game.item_prod_mult(0, city, game.cities[&city].queue.first());
     game.do_improve(0, builder, "chop_woods").unwrap();
-    // 20 shipped base x 1.5 Black Marketeer at the Ancient era.
-    assert_eq!(
-        game.cities[&city].production - production,
-        (20.0 * (game.builder_harvest_scale(0) * 1.5)).floor()
-    );
+    // 20 shipped base, speed and progress, then the harvest bonus.
+    assert_eq!(held(&game) - production, expected);
 
     game.players[0].techs.insert(crate::name!("iron_working"));
     game.players[0]

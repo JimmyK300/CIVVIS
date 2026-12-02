@@ -4286,6 +4286,13 @@ pub struct City {
     /// progress (or unassigned overflow when the queue is empty).
     #[serde(default)]
     pub production_progress: BTreeMap<String, f64>,
+    /// Production carried from last turn: what an item that completed did
+    /// not need (capped), or a whole turn banked by an empty queue. It is
+    /// added to the next production step, gets that step's item multiplier,
+    /// and lasts one step (read from the game binary, see binary_rules.md
+    /// P2.2).
+    #[serde(default)]
+    pub production_overflow: f64,
     /// Strategic material already committed to paused or active unit builds,
     /// keyed by `item_progress_key`. This prevents production switching from
     /// charging twice while still charging when a build begins, as Civ VI does.

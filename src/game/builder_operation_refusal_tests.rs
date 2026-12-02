@@ -159,9 +159,10 @@ fn only_a_strategic_connection_replaces_an_improvement() {
     );
 }
 
-/// Measured on the host: a clearing pays its shipped base, times the game
-/// speed, times `1 + 9 × the share of all technologies and civics done`,
-/// rounded down. The world era is not part of it.
+/// Read from the game binary (binary_rules.md P2.2) and checked on the owner's
+/// Online chops: `SpeedScale(c + ((c x 1000 / 100 - c) x P) / 100)` in whole
+/// numbers, P the farther-advanced tree's percent. The world era is not part
+/// of it.
 #[test]
 fn a_clearing_pays_by_progress_and_game_speed_not_by_world_era() {
     let (mut game, _, site, _) = fixture();
@@ -172,20 +173,17 @@ fn a_clearing_pays_by_progress_and_game_speed_not_by_world_era() {
             .map(|(_, amount)| amount)
             .sum()
     };
-    let speed = game.game_speed.scale(1.0);
-    let all = (game.rules.techs.len() + game.rules.civics.len()) as f64;
+    let percent = i64::from(game.game_speed.cost_percent());
+    let techs_total = game.rules.techs.len() as i64;
+    let rule = |p: i64| ((20 + (180 * p) / 100) * percent / 100) as f64;
 
     game.players[0].techs.clear();
     game.players[0].civics.clear();
-    assert_eq!(forest(&game), (20.0 * speed).floor(), "nothing learned");
+    assert_eq!(forest(&game), rule(0), "nothing learned");
 
     let learned: Vec<_> = game.rules.techs.keys().copied().take(7).collect();
     game.players[0].techs.extend(learned);
-    assert_eq!(
-        forest(&game),
-        (20.0 * (speed * (1.0 + 9.0 * 7.0 / all))).floor(),
-        "seven of them learned"
-    );
+    assert_eq!(forest(&game), rule(100 * 7 / techs_total), "seven technologies learned");
 
     let before = forest(&game);
     game.world_era += 3;
@@ -195,12 +193,12 @@ fn a_clearing_pays_by_progress_and_game_speed_not_by_world_era() {
     let techs: Vec<_> = game.rules.techs.keys().copied().collect();
     game.players[0].civics.extend(civics);
     game.players[0].techs.extend(techs);
-    assert_eq!(forest(&game), (200.0 * speed).floor(), "everything learned");
+    assert_eq!(forest(&game), rule(100), "everything learned");
 }
 
-/// Measured on the host: a Forest cleared into a Settler under Colonization
-/// paid 27 to 30 Production where the plain rule gives 19 to 20, and exactly
-/// the plain rule with no card. Food carries no such bonus.
+/// A clearing's Production reaches the item times the item's multiplier
+/// (binary_rules.md P2.2; Colonization's +50% on a Settler: g4b's chops into
+/// Settlers logged 33 x 1.5 = 49.5). Food carries no such bonus.
 #[test]
 fn a_clearing_is_paid_at_the_queue_items_production_bonus() {
     let (mut game, _, site, _) = fixture();
@@ -217,13 +215,13 @@ fn a_clearing_is_paid_at_the_queue_items_production_bonus() {
             .map(|(_, amount)| amount)
             .sum()
     };
-    let scale = game.builder_harvest_scale(0);
+    let amount = game.builder_removal_amount(0, city, 20.0, false);
 
     game.players[0].policies.remove(&Name::new("colonization"));
     let plain = game.item_prod_mult(0, city, Some(&settler));
     assert_eq!(
         production(&game, "chop_woods"),
-        (20.0 * scale * plain).floor()
+        amount * plain
     );
 
     game.players[0].policies.insert(Name::new("colonization"));
@@ -234,9 +232,9 @@ fn a_clearing_is_paid_at_the_queue_items_production_bonus() {
     );
     assert_eq!(
         production(&game, "chop_woods"),
-        (20.0 * scale * carded).floor()
+        amount * carded
     );
-    assert!(production(&game, "chop_woods") > (20.0 * scale * plain).floor());
+    assert!(production(&game, "chop_woods") > amount * plain);
 
     // The same card does nothing for a Monument in the queue.
     let monument = Item::Building {
@@ -246,7 +244,7 @@ fn a_clearing_is_paid_at_the_queue_items_production_bonus() {
     game.cities.get_mut(&city).unwrap().queue = vec![monument];
     assert_eq!(
         production(&game, "chop_woods"),
-        (20.0 * scale * other).floor()
+        amount * other
     );
 
     // Food is never multiplied: a Marsh pays its plain 20, scaled.
@@ -257,5 +255,5 @@ fn a_clearing_is_paid_at_the_queue_items_production_bonus() {
         .into_iter()
         .map(|(_, amount)| amount)
         .sum();
-    assert_eq!(food, (20.0 * scale).floor());
+    assert_eq!(food, amount);
 }

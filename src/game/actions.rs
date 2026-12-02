@@ -1477,6 +1477,7 @@ impl Game {
             production: 0.0,
             founded_turn: None,
             production_progress: BTreeMap::new(),
+            production_overflow: 0.0,
             strategic_resource_commitments: BTreeMap::new(),
             border_culture: 0.0,
             culture_plots: Some(0),
@@ -1741,47 +1742,48 @@ impl Game {
         operations
     }
 
-    /// How far a feature removal or a harvest has grown past its shipped base.
+    /// One removal or harvest amount (read from the game binary, see
+    /// binary_rules.md P2.2), all whole-number steps:
+    /// `a = SpeedScale(c + ((c x 1000 / 100 - c) x P) / 100)` with
+    /// `GAME_COST_ESCALATION` 1000 and P the game-progress percent (the
+    /// farther-advanced tree, [`Self::game_progress_ratio`]); a harvest from
+    /// an improved plot first loses `HARVEST_IMPROVED_DEGRADATION` 50%; then
+    /// the city's harvest bonus, `trunc(a x (100 + bonus) / 100)`.
     ///
-    /// Measured on the host (Deity, Online speed, 2026-11-09, the owning
-    /// city's production progress either side of 48 accepted Forest
-    /// clearings): the city received `base × game speed × (1 + 9 × progress)`,
-    /// where `progress` is the share of every technology and civic this
-    /// player has completed. A Forest paid 14 Production with 7 of them
-    /// done, 15 with 8 or 9 and 19 with 14 or 15. The world era is not part of
-    /// it, and neither is the farther-advanced single tree that district costs
-    /// read ([`Self::game_progress_ratio`]).
-    pub(crate) fn builder_harvest_scale(&self, pid: usize) -> f64 {
-        let player = &self.players[pid];
-        let completed = player
-            .techs
-            .iter()
-            .filter(|technology| self.rules.techs.contains_key(technology))
-            .count()
-            + player
-                .civics
-                .iter()
-                .filter(|civic| self.rules.civics.contains_key(civic))
-                .count();
-        let all = (self.rules.techs.len() + self.rules.civics.len()).max(1);
-        self.game_speed.scale(1.0) * (1.0 + 9.0 * completed as f64 / all as f64)
+    /// Checked on the owner's Online logs (each chop's one-off row in
+    /// City_BuildQueue.csv, P counted after the turn's research): g6 forests
+    /// 26, 26, 29, 31, 33, 33, 33 and g4b 27, 27, 40, a jungle 17, and
+    /// settlers at 33 x 1.5 all match; the formula used before gave 28 where
+    /// the log has 33. It also fits an earlier Deity host measurement (14
+    /// Production with 7 nodes done, 19 with 14 or 15).
+    pub fn builder_removal_amount(
+        &self,
+        pid: usize,
+        cid: u32,
+        base: f64,
+        improved_harvest: bool,
+    ) -> f64 {
+        let progress = (self.game_progress_ratio(pid) * 100.0).round() as i64;
+        let mut c = base.round() as i64;
+        c += ((c * 1000 / 100 - c) * progress) / 100;
+        if improved_harvest {
+            c = c * (100 - 50) / 100;
+        }
+        let a = c * i64::from(self.game_speed.cost_percent()) / 100;
+        let bonus = self.governor_effect(pid, cid, crate::name!("harvest_pct"));
+        ((a as f64) * (100.0 + bonus) / 100.0).trunc()
     }
 
-    /// What [`Self::do_builder_operation`] would pay for `operation` on `pos`,
-    /// as `(yield type, amount)` rows.
-    ///
-    /// The executor calls this, so an agent that prices a chop before ordering
-    /// one reads the number it is actually going to be paid. Keeping the two
-    /// on one function is the point: a separate estimate in the controller is
-    /// free to drift from the rule, and would drift silently.
+    /// What [`Self::do_builder_operation`] adds, as `(yield type, amount)`
+    /// rows, before the Production reaches the item: Food goes to the growth
+    /// store and Gold to the treasury as they are; Production goes through
+    /// [`Self::add_lump_production`], which spends held overflow and applies
+    /// the item's multiplier but not the city's percentage bucket.
     ///
     /// Shipped bases: `Feature_Removes` (Forest 20 Production, Jungle 10
     /// Production + 10 Food, Marsh 20 Food) and `Resource_Harvests`, both read
-    /// out of `data/*.json`. They scale by [`Self::builder_harvest_scale`],
-    /// Magnus' `harvest_pct` applies to removals and harvests alike, Production
-    /// takes the production bonus of the item the owning city is building,
-    /// and the host rounds the result down.
-    pub(crate) fn builder_operation_payout(
+    /// out of `data/*.json`, scaled by [`Self::builder_removal_amount`].
+    pub(crate) fn builder_operation_base_payout(
         &self,
         pid: usize,
         pos: Pos,
@@ -1793,29 +1795,6 @@ impl Game {
         let Some(cid) = tile.owner_city else {
             return Vec::new();
         };
-        let scale = self.builder_harvest_scale(pid)
-            * (1.0 + self.governor_effect(pid, cid, crate::name!("harvest_pct")) / 100.0);
-        // The host pays a clearing's Production at the production bonus of
-        // whatever the owning city is building. Measured on live Deity games,
-        // 2026-11-09/10: with no card a Forest paid exactly the plain rule (5
-        // of 5), and a Forest cleared into a Settler under Colonization paid
-        // 27 to 30 where the plain rule gives 19 to 20. Food and Gold carry no
-        // such bonus.
-        let item_bonus = self
-            .cities
-            .get(&cid)
-            .map_or(1.0, |city| {
-                self.item_prod_mult(pid, cid, city.queue.first())
-            })
-            .max(0.0);
-        let pay = |yield_type: &str, base: f64| {
-            let bonus = if yield_type == "production" {
-                item_bonus
-            } else {
-                1.0
-            };
-            (base * scale * bonus).floor()
-        };
         match operation {
             "chop_woods" | "chop_rainforest" | "clear_marsh" => tile
                 .feature
@@ -1824,7 +1803,12 @@ impl Game {
                 .map(|spec| {
                     spec.chop
                         .iter()
-                        .map(|(yield_type, base)| (yield_type.clone(), pay(yield_type, *base)))
+                        .map(|(yield_type, base)| {
+                            (
+                                yield_type.clone(),
+                                self.builder_removal_amount(pid, cid, *base, false),
+                            )
+                        })
                         .collect()
                 })
                 .unwrap_or_default(),
@@ -1836,12 +1820,43 @@ impl Game {
                 .map(|harvest| {
                     vec![(
                         harvest.yield_type.clone(),
-                        pay(&harvest.yield_type, harvest.amount),
+                        self.builder_removal_amount(
+                            pid,
+                            cid,
+                            harvest.amount,
+                            tile.improvement.is_some(),
+                        ),
                     )]
                 })
                 .unwrap_or_default(),
             _ => Vec::new(),
         }
+    }
+
+    /// What [`Self::do_builder_operation`] would pay for `operation` on `pos`,
+    /// for an agent pricing it: [`Self::builder_operation_base_payout`] with
+    /// the Production row times the owning city's current item multiplier
+    /// (held overflow, which the chop also spends, is left out).
+    pub(crate) fn builder_operation_payout(
+        &self,
+        pid: usize,
+        pos: Pos,
+        operation: &str,
+    ) -> Vec<(String, f64)> {
+        let item_bonus = self
+            .map
+            .get(pos)
+            .and_then(|tile| tile.owner_city)
+            .and_then(|cid| self.cities.get(&cid).map(|city| (cid, city)))
+            .map_or(1.0, |(cid, city)| self.item_prod_mult(pid, cid, city.queue.first()))
+            .max(0.0);
+        self.builder_operation_base_payout(pid, pos, operation)
+            .into_iter()
+            .map(|(yield_type, amount)| {
+                let paid = if yield_type == "production" { amount * item_bonus } else { amount };
+                (yield_type, paid)
+            })
+            .collect()
     }
 
     pub(super) fn do_builder_operation(
@@ -1863,11 +1878,10 @@ impl Game {
         }
         let cid = self.map.tiles[&unit.pos].owner_city.unwrap();
         let removed_feature = self.map.tiles[&unit.pos].feature;
-        // ⭐ ONE RULE, TWO READERS. The payout is computed by the same
-        // function an agent prices the operation with, so a controller that
-        // chooses to chop cannot be reading a different number from the one
-        // this pays. See `builder_operation_payout`.
-        let payouts = self.builder_operation_payout(pid, unit.pos, operation);
+        // ⭐ ONE RULE, TWO READERS. The amount is the one an agent prices the
+        // operation with (`builder_operation_payout` reads this function and
+        // adds the item multiplier that `add_lump_production` applies).
+        let payouts = self.builder_operation_base_payout(pid, unit.pos, operation);
         match operation {
             "chop_woods" | "chop_rainforest" | "clear_marsh" => {
                 if removed_feature.is_none() {
@@ -1889,7 +1903,7 @@ impl Game {
         let payouts_total: f64 = payouts.iter().map(|(_, amount)| *amount).sum();
         for (yield_type, amount) in payouts {
             match yield_type.as_str() {
-                "production" => self.cities.get_mut(&cid).unwrap().production += amount,
+                "production" => self.add_lump_production(pid, cid, amount),
                 "gold" => self.players[pid].gold += amount,
                 _ => self.cities.get_mut(&cid).unwrap().food += amount,
             }

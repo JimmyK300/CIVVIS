@@ -404,11 +404,13 @@ mod tests {
             "the engine offers chop_woods on an owned Forest with Mining in hand"
         );
         let payout = g.builder_operation_payout(0, wood, "chop_woods");
+        let city = g.map.tiles[&wood].owner_city.unwrap();
+        let multiplier = g.item_prod_mult(0, city, g.cities[&city].queue.first());
         assert_eq!(
             payout,
             vec![(
                 "production".to_string(),
-                (20.0 * g.builder_harvest_scale(0)).floor()
+                g.builder_removal_amount(0, city, 20.0, false) * multiplier
             )],
             "the shipped Feature_Removes base for Forest, grown by progress and speed"
         );

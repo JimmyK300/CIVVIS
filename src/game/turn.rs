@@ -442,6 +442,62 @@ impl Game {
         }
     }
 
+    /// A lump of Production from a chop or harvest (read from the game
+    /// binary, see binary_rules.md P2.2): applied at once as a production
+    /// step of its own, `(amount + held overflow) x the item's multiplier`,
+    /// without the city's percentage bucket. If it finishes the item, the
+    /// item completes now and the excess over what it still needed (at most
+    /// the lump) is the next overflow. With nothing queued it is banked.
+    pub fn add_lump_production(&mut self, pid: usize, cid: u32, amount: f64) {
+        let Some(item) = self.cities.get(&cid).and_then(|city| city.queue.first().cloned()) else {
+            if let Some(city) = self.cities.get_mut(&cid) {
+                city.production_overflow += amount;
+            }
+            return;
+        };
+        if matches!(&item, Item::Project { project } if project == "repair_outer_defenses") {
+            self.cities.get_mut(&cid).unwrap().production += amount;
+            return;
+        }
+        let multiplier = self.item_prod_mult(pid, cid, Some(&item));
+        let before = self.cities[&cid].production;
+        {
+            let city = self.cities.get_mut(&cid).unwrap();
+            let carried = std::mem::take(&mut city.production_overflow);
+            city.production += (amount + carried) * multiplier;
+        }
+        let cost = self.item_cost_for_city(pid, cid, &item);
+        let stalled = matches!(&item, Item::Unit { unit } if unit == "settler")
+            && self.cities[&cid].pop < 2;
+        if stalled || self.cities[&cid].production < cost {
+            return;
+        }
+        let (completed, _) = self.complete_item_and_collect_upkeep(pid, cid, &item);
+        if !completed {
+            if self.cities[&cid].queue.first() == Some(&item) {
+                self.cities.get_mut(&cid).unwrap().production = cost;
+            }
+            return;
+        }
+        let remaining = (cost - before).max(0.0);
+        let overflow = if remaining <= amount { amount - remaining } else { 0.0 };
+        let city = self.cities.get_mut(&cid).unwrap();
+        city.queue.remove(0);
+        city.production = 0.0;
+        city.production_overflow = overflow;
+        if let Some(next) = city.queue.first() {
+            let key = Self::item_progress_key(next);
+            city.production += city.production_progress.remove(&key).unwrap_or(0.0);
+        }
+    }
+
+    /// One city's turn step on its own (production, growth, borders), for
+    /// replays and tests that check a single city: what the player turn
+    /// runs for each city in list order. Returns the city's yields.
+    pub fn run_city_turn(&mut self, pid: usize, cid: u32) -> Yields {
+        self.process_city_with_upkeep(pid, cid).0
+    }
+
     // Kept as the compact test-facing API; the authoritative turn path uses
     // the richer result so it can reduce upkeep without a second scan.
     #[cfg(test)]
@@ -516,6 +572,7 @@ impl Game {
         } else {
             self.city_growth_surplus(pid, cid, ys.food, housing, am)
         };
+        let turn_production = if founding_turn { 0.0 } else { base_produced };
         let mut grew = false;
         let mut grew_to: Option<i64> = None;
         {
@@ -531,7 +588,12 @@ impl Game {
                 city.pop = (city.pop - 1).max(1);
                 city.food = 0.0;
             }
-            let produced = if founding_turn { 0.0 } else { base_produced * production_multiplier };
+            // What reaches the item this step (read from the game binary, see
+            // binary_rules.md P2.2): (this turn's production + the overflow
+            // carried from last turn) x the item's own multiplier, unrounded.
+            // The carried overflow is spent here whatever happens to it.
+            let carried = std::mem::take(&mut self.cities.get_mut(&cid).unwrap().production_overflow);
+            let produced = (turn_production + carried) * production_multiplier;
             if repair_project {
                 let can_repair = {
                     let city = &self.cities[&cid];
@@ -551,7 +613,15 @@ impl Game {
                         city.queue.remove(0);
                     }
                 }
-            } else if !district_project_stalled && !self.cities[&cid].queue.is_empty() {
+            } else if self.cities[&cid].queue.is_empty() {
+                // An empty queue banks the whole turn as overflow for the
+                // next item. A human's End Turn with nothing queued first
+                // clears what was banked, so a human banks one turn; other
+                // seats keep accumulating (the clear is read from the binary;
+                // that its gate means a human's End Turn is inferred).
+                let kept = if self.is_human_seat(pid) { 0.0 } else { carried };
+                self.cities.get_mut(&cid).unwrap().production_overflow = kept + turn_production;
+            } else if !district_project_stalled {
                 self.cities.get_mut(&cid).unwrap().production += produced;
             }
         }
@@ -574,19 +644,25 @@ impl Game {
                         self.complete_item_and_collect_upkeep(pid, cid, &item);
                     upkeep_updates.extend(changed_upkeep);
                     if completed {
-                        // Gathering Storm strips item-specific Production
-                        // bonuses from overflow. Only unspent base Production
-                        // and previously banked base progress carry forward.
-                        let overflow = if production_before >= cost {
-                            production_before - cost + base_produced
+                        // New overflow (read from the game binary, see
+                        // binary_rules.md P2.2): this turn's production
+                        // without the item's multiplier, less what the item
+                        // still needed before this step, never below 0, and
+                        // nothing when it needed more than a turn's
+                        // production. Neither the carried overflow nor the
+                        // multiplier enlarges it, so it lasts one turn. The
+                        // owner's Online log agrees on 190 of 190 testable
+                        // completions (the uncapped reading: 0).
+                        let remaining = (cost - production_before).max(0.0);
+                        let overflow = if remaining <= turn_production {
+                            (turn_production - remaining).max(0.0)
                         } else {
-                            let remaining = cost - production_before;
-                            base_produced - remaining / production_multiplier.max(f64::EPSILON)
-                        }
-                        .max(0.0);
+                            0.0
+                        };
                         let city = self.cities.get_mut(&cid).unwrap();
                         city.queue.remove(0);
-                        city.production = overflow;
+                        city.production = 0.0;
+                        city.production_overflow = overflow;
                         if let Some(next) = city.queue.first() {
                             let key = Self::item_progress_key(next);
                             city.production += city.production_progress.remove(&key).unwrap_or(0.0);

@@ -3634,11 +3634,16 @@ fn production_switching_preserves_item_progress_without_banking_idle_turns() {
 
     g.cities.get_mut(&cid).unwrap().queue.clear();
     g.cities.get_mut(&cid).unwrap().production = 0.0;
+    g.cities.get_mut(&cid).unwrap().production_overflow = 0.0;
+    let idle = g.city_yields(cid).production;
     g.process_city(pid, cid);
     assert_eq!(
         g.cities[&cid].production, 0.0,
-        "idle turns do not bank Production"
+        "an idle turn is not progress on any item"
     );
+    // binary_rules.md P2.2: an empty queue banks the turn as overflow.
+    assert!((g.cities[&cid].production_overflow - idle).abs() < 1e-9);
+    g.cities.get_mut(&cid).unwrap().production_overflow = 0.0;
 
     g.do_produce(pid, cid, &monument).unwrap();
     g.cities.get_mut(&cid).unwrap().production = 20.0;
@@ -3674,10 +3679,11 @@ fn gathering_storm_overflow_removes_item_specific_production_bonus() {
     g.cities.get_mut(&cid).unwrap().production = cost - base;
     g.process_city(0, cid);
     assert!(g.cities[&cid].buildings.contains(&crate::name!("walls")));
-    assert!(
-        (g.cities[&cid].production - base / 2.0).abs() < 1e-9,
-        "only the unused base Production survives a +100% Limes completion"
-    );
+    // binary_rules.md P2.2: the new overflow is this turn's production less
+    // what the item still needed before the step (here all of it), so a
+    // +100% Limes completion leaves nothing over.
+    assert_eq!(g.cities[&cid].production, 0.0);
+    assert!(g.cities[&cid].production_overflow.abs() < 1e-9);
 }
 
 #[test]
