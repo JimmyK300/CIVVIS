@@ -1586,7 +1586,7 @@ impl Game {
         } else if terrain.starts_with("tundra") {
             self.add_historic_moment(pid, "MOMENT_CITY_BUILT_ON_TUNDRA");
         }
-        let (floodable_river, volcano, natural_wonder) = {
+        let (floodable_river, volcano, natural_wonders) = {
             // The ball itself rather than a filter over the world: on a
             // 57,762-tile globe that filter ran a path search per tile, about
             // ten seconds for every city founded.
@@ -1605,17 +1605,34 @@ impl Game {
                         )
                 }),
                 nearby.iter().any(|near| self.rules.is_volcano(near)),
-                nearby.iter().any(|near| self.tile_is_natural_wonder(near)),
+                {
+                    let mut wonders: Vec<String> = nearby
+                        .iter()
+                        .filter(|near| self.tile_is_natural_wonder(near))
+                        .filter_map(|near| near.feature.as_deref().map(str::to_string))
+                        .collect();
+                    wonders.sort();
+                    wonders.dedup();
+                    wonders
+                },
             )
         };
+        // Once per player per game (binary_rules.md P5.2: the once-only test
+        // searches the game's whole moment list, which no era clears); the
+        // natural-wonder moment once per natural wonder.
         if floodable_river {
-            self.add_historic_moment(pid, "MOMENT_CITY_BUILT_NEAR_FLOODABLE_RIVER");
+            self.first_historic_moment(pid, "city_near_floodable_river", Some("MOMENT_CITY_BUILT_NEAR_FLOODABLE_RIVER"), None);
         }
         if volcano {
-            self.add_historic_moment(pid, "MOMENT_CITY_BUILT_NEAR_VOLCANO");
+            self.first_historic_moment(pid, "city_near_volcano", Some("MOMENT_CITY_BUILT_NEAR_VOLCANO"), None);
         }
-        if natural_wonder {
-            self.add_historic_moment(pid, "MOMENT_CITY_BUILT_NEAR_NATURAL_WONDER");
+        for wonder in natural_wonders {
+            self.first_historic_moment(
+                pid,
+                &format!("city_near_natural_wonder:{wonder}"),
+                Some("MOMENT_CITY_BUILT_NEAR_NATURAL_WONDER"),
+                None,
+            );
         }
         if self.cities.values().any(|other| {
             other.owner != pid

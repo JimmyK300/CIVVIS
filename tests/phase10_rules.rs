@@ -81,3 +81,60 @@ fn a_settler_finished_this_turn_takes_its_citizen_before_the_city_grows() {
     assert_eq!(settlers_after, settlers_before + 1, "the Settler is finished");
     assert_eq!(g.cities[&cid].pop, 2, "settler takes the citizen, then the city grows back to 2");
 }
+
+/// `n` clear land sites at least 6 apart, away from units.
+fn sites(g: &Game, n: usize) -> Vec<civvis::Pos> {
+    let mut out: Vec<civvis::Pos> = Vec::new();
+    let mut keys: Vec<_> = g.map.tiles.keys().copied().collect();
+    keys.sort();
+    for p in keys {
+        let t = &g.map.tiles[&p];
+        let clear = t.owner_city.is_none()
+            && matches!(t.terrain.as_str(), "plains" | "grassland")
+            && t.feature.is_none()
+            && !g.units.values().any(|u| u.pos == p)
+            && g.cities.values().all(|c| g.wdist(c.pos, p) >= 6);
+        if clear && out.iter().all(|q| g.wdist(*q, p) >= 6) {
+            out.push(p);
+            if out.len() == n {
+                break;
+            }
+        }
+    }
+    assert_eq!(out.len(), n, "map has room");
+    out
+}
+
+/// binary_rules.md P5.2: "near floodable river" and "near volcano" are
+/// once-only moments, and the once-only test searches the game's whole
+/// moment list (no era clears it). The owner's logs never repeat either for
+/// one player; the engine gave one per city (g6's replay: 2 volcano and 4
+/// river moments against 0 and 1 logged).
+#[test]
+fn a_city_near_a_volcano_scores_the_moment_once_per_game() {
+    let mut g = game("online", 6_161);
+    let spots = sites(&g, 2);
+    for spot in &spots {
+        let near = g.nbrs(*spot)[0];
+        g.map.tiles.get_mut(&near).unwrap().feature = Some(Name::new("volcano"));
+        g.place_city(0, *spot, None);
+    }
+    let held = g.players[0].counters.get("historic_moment_awards:MOMENT_CITY_BUILT_NEAR_VOLCANO").copied();
+    assert_eq!(held, Some(1), "two cities by volcanoes, one moment");
+}
+
+/// binary_rules.md P5.2: `ObsoleteEra` is compared with an era from the game
+/// configuration, not the world era; the tier-1 government moment (obsolete
+/// from the Medieval era in the data) is logged in the Medieval world era in
+/// sessions 1, 4 and 5. In an Ancient start it is never retired.
+#[test]
+fn the_tier_one_government_moment_is_not_retired_by_the_world_era() {
+    let mut g = game("online", 515);
+    g.world_era = 2;
+    g.players[0].civics.insert(Name::new("political_philosophy"));
+    g.apply(0, &Action::Government { government: Name::new("classical_republic") }).unwrap();
+    let c = &g.players[0].counters;
+    let got = c.get("historic_moment_awards:MOMENT_GOVERNMENT_ENACTED_TIER_1_FIRST").copied().unwrap_or(0)
+        + c.get("historic_moment_awards:MOMENT_GOVERNMENT_ENACTED_TIER_1_FIRST_IN_WORLD").copied().unwrap_or(0);
+    assert_eq!(got, 1, "tier-1 government moment in a Medieval world era");
+}

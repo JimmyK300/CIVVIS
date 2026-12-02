@@ -211,9 +211,14 @@ impl Game {
             && spec
                 .maximum_game_era
                 .is_none_or(|maximum| self.world_era <= maximum)
+            // ObsoleteEra is compared with an era from the game configuration,
+            // not the world era (binary_rules.md P5.2): the tier-1 government
+            // and first-suzerain moments are logged in the Medieval world era
+            // (sessions 1, 4, 5). Read as the start era (inferred), so an
+            // Ancient start never retires a moment this way.
             && spec
                 .obsolete_era
-                .is_none_or(|obsolete| self.world_era < obsolete))
+                .is_none_or(|obsolete| self.start_era < obsolete))
         .then_some(spec)
     }
 
@@ -241,6 +246,28 @@ impl Game {
             .counters
             .entry(format!("historic_moment_awards:{moment}"))
             .or_insert(0) += 1;
+        true
+    }
+
+    /// Award a Historic Moment a real game's log shows (DynamicEmpires.csv)
+    /// for an event an open-loop replay cannot produce (a goody hut, a first
+    /// meeting, a natural wonder sighted). Same scoring as any moment.
+    pub fn award_logged_historic_moment(&mut self, pid: usize, moment: &str) -> bool {
+        self.add_historic_moment(pid, moment)
+    }
+
+    /// Take back one award of `moment` (its catalogue score) from `pid`: for
+    /// an open-loop replay whose passive rivals make "first in the world"
+    /// moments the real game did not give. Returns whether one was held.
+    pub fn retract_historic_moment(&mut self, pid: usize, moment: &str) -> bool {
+        let key = format!("historic_moment_awards:{moment}");
+        let held = self.players[pid].counters.get(&key).copied().unwrap_or(0);
+        if held <= 0 {
+            return false;
+        }
+        let amount = self.rules.historic_moments.get(moment).map_or(0, |spec| spec.era_score);
+        self.players[pid].era_score -= amount;
+        *self.players[pid].counters.entry(key).or_insert(0) -= 1;
         true
     }
 
