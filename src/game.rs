@@ -13303,7 +13303,10 @@ impl Game {
                 && self.players[city.owner].is_minor
                 && !self.players[city.owner].is_barbarian);
         (valid_assignment
-            && self.turn >= state.assigned_turn + self.standard_duration(spec.establish_turns)
+            // Read from the game binary (binary_rules.md P3.8): turns to establish
+            // = 500 / TransitionStrength, NOT scaled by game speed (the owner's
+            // Online log: 13 Ambassadors in 5 turns, 25 strength-125 governors in 4).
+            && self.turn >= state.assigned_turn + spec.establish_turns
             && self.turn >= state.disabled_until)
             .then_some(city_id)
     }
@@ -13312,7 +13315,7 @@ impl Game {
         self.established_governor_at(pid, governor).is_some()
     }
 
-    pub(crate) fn established_governor_city(&self, pid: usize, governor: &str) -> Option<u32> {
+    pub fn established_governor_city(&self, pid: usize, governor: &str) -> Option<u32> {
         self.established_governor_at(pid, governor)
     }
 

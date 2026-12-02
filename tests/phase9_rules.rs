@@ -163,3 +163,26 @@ fn corps_upkeep_rounds_half_up_before_the_flat_discount() {
     let with_archer_corps = g.unit_gold_maintenance(0);
     assert_eq!(with_archer_corps - with_archer, 1.0, "1 x 1.5 = 1.5 rounds half up to 2");
 }
+
+/// Rule 2f (P3.8): turns to establish = GOVERNOR_BASE_TURNS_TO_ESTABLISH 5 x
+/// 100 / TransitionStrength, not scaled by speed. BBG 7.5.1 strengths: Amani
+/// 100 (5 turns), Liang/Magnus/Moksha/Pingala/Reyna 125 (4), Victor 150 (3).
+/// The owner's Online log: 13 Ambassadors in 5, 25 strength-125 in 4.
+#[test]
+fn governors_establish_in_500_over_strength_turns_at_every_speed() {
+    use civvis::setup::GameSpeed;
+    for speed in [GameSpeed::Online, GameSpeed::Epic] {
+        for (bbg, turns) in [(true, 4u32), (false, 5u32)] {
+            let mut g = game(bbg);
+            g.game_speed = speed;
+            let spot = sites(&g, 1)[0];
+            let cid = g.place_city(0, spot, None);
+            g.load_saved_governor(0, "magnus", cid, &[], false).unwrap();
+            let now = g.turn;
+            g.players[0].governor_roster.get_mut("magnus").unwrap().assigned_turn = now - turns + 1;
+            assert_eq!(g.established_governor_city(0, "magnus"), None, "{speed:?} bbg {bbg}: one turn short");
+            g.players[0].governor_roster.get_mut("magnus").unwrap().assigned_turn = now - turns;
+            assert_eq!(g.established_governor_city(0, "magnus"), Some(cid), "{speed:?} bbg {bbg}: {turns} turns");
+        }
+    }
+}

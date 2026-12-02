@@ -24,7 +24,8 @@
     "note": "BBG: BBG_LIANG_PROD_RESOURCES_IMPROVED / _CITYCENTER",
     "tier": 2
    }
-  }
+  },
+  "establish_turns": 4
  },
  "magnus": {
   "effects": {
@@ -49,6 +50,16 @@
     "note": "BBG: +20% production toward units, buildings and districts here (BBG_MAGNUS_ADJUST_*_PRODUCTION): not modelled",
     "tier": 2
    }
-  }
+  },
+  "establish_turns": 4
+ },
+ "moksha": {
+  "establish_turns": 4
+ },
+ "pingala": {
+  "establish_turns": 4
+ },
+ "reyna": {
+  "establish_turns": 4
  }
 }
