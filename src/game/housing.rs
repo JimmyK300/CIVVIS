@@ -318,7 +318,9 @@ impl Game {
             1.0
         } else if headroom >= 1.0 {
             0.5
-        } else if headroom > -4.0 {
+        } else if headroom >= -4.0 {
+            // Read from the game binary: only below
+            // CITY_HOUSING_LEFT_ZERO_GROWTH (-4) does growth stop.
             0.25
         } else {
             0.0

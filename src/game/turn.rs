@@ -605,12 +605,18 @@ impl Game {
         let mut grew = false;
         let mut grew_to: Option<i64> = None;
         {
+            let need = self.growth_cost(self.cities[&cid].pop);
+            let next_need = self.growth_cost(self.cities[&cid].pop + 1);
             let city = self.cities.get_mut(&cid).unwrap();
             city.food += surplus;
-            let need = self.game_speed.scale(growth_threshold(city.pop));
             if city.food >= need {
                 city.pop += 1;
                 city.food -= need;
+                // The store never carries a whole next threshold (read from
+                // the game binary, see binary_rules.md pass 1 section 9).
+                if city.food > next_need {
+                    city.food = next_need - 1.0;
+                }
                 grew = true;
                 grew_to = Some(city.pop as i64);
             } else if city.food < 0.0 {

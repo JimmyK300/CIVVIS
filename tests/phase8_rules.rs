@@ -247,3 +247,24 @@ fn boosts_round_below_forty_percent_and_switching_keeps_progress() {
     g.apply(0, &civvis::game::Action::Research { tech: Name::new(&a) }).unwrap();
     assert_eq!(g.players[0].research_progress, 7.0, "{a} kept its 7");
 }
+
+/// Rule 5: food to grow is floor((15 + 8(p-1) + (p-1)^1.5) x speed), the
+/// power kept to 1/256; only a positive surplus is multiplied, by
+/// (1 + band % + growth bonuses) x housing factor x loyalty factor, and
+/// growth stops only below 4 over housing.
+#[test]
+fn growth_threshold_floors_once_and_housing_stops_growth_only_below_minus_four() {
+    let (mut g, cid) = one_city();
+    let needs: Vec<f64> = (1..=5).map(|p| g.growth_cost(p)).collect();
+    assert_eq!(needs, vec![7.0, 12.0, 16.0, 22.0, 27.0], "Online: 7.5, 12, 16.9, 22.1, 27.5 floored");
+    g.cities.get_mut(&cid).unwrap().pop = 6;
+    let pop = 6.0;
+    // 4 Food over the 12 the citizens eat, at a Content balance.
+    let food = 2.0 * pop + 4.0;
+    let roomy = g.city_growth_surplus(0, cid, food, pop + 2.0, 0);
+    assert_eq!(g.city_growth_surplus(0, cid, food, pop - 4.0, 0), roomy * 0.25, "exactly -4: quarter growth");
+    assert_eq!(g.city_growth_surplus(0, cid, food, pop - 5.0, 0), 0.0, "below -4: none");
+    assert_eq!(g.city_growth_surplus(0, cid, food, pop + 1.0, 0), roomy * 0.5);
+    // A deficit is never multiplied.
+    assert_eq!(g.city_growth_surplus(0, cid, 2.0 * pop - 3.0, pop - 5.0, -8), -3.0);
+}

@@ -984,11 +984,12 @@ fn every_speed_is_applied_to_live_research_growth_and_production_costs() {
     ] {
         game.game_speed = speed;
         let multiplier = speed.cost_percent() as f64 / 100.0;
+        // Both floor once after scaling (binary_rules.md pass 1 sections 8, 9).
         assert_eq!(
             game.tech_cost("pottery"),
-            game.rules.techs["pottery"].cost * multiplier
+            (game.rules.techs["pottery"].cost * multiplier).floor()
         );
-        assert_eq!(game.growth_cost(1), 15.0 * multiplier);
+        assert_eq!(game.growth_cost(1), (15.0 * multiplier).floor());
         // Durations ride the separate SCALING_HALF curve, not `multiplier`.
         assert_eq!(game.standard_duration(30), speed.scale_turns(30));
         assert_eq!(

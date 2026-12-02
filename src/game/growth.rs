@@ -7,7 +7,7 @@ impl Game {
     /// Callers may substitute planned housing while retaining the current
     /// yields and amenities. The turn loop uses its already memoized readings.
     /// Negative food remains starvation; growth modifiers only scale surplus.
-    pub(crate) fn city_growth_surplus(
+    pub fn city_growth_surplus(
         &self,
         pid: usize,
         cid: u32,
@@ -38,11 +38,17 @@ impl Game {
         let city = &self.cities[&cid];
         let mut surplus = food - 2.0 * city.pop as f64;
         if surplus > 0.0 {
+            // Read from the game binary (binary_rules.md pass 1 section 9):
+            // only a positive surplus is multiplied, by
+            // max(0, 1 + Amenity band growth % + the city's growth bonuses)
+            // x housing factor x loyalty factor. The band's percentage adds
+            // to the growth bonuses; it does not multiply them.
             let headroom = housing - city.pop as f64;
             let hf = Self::housing_growth_mult(headroom);
-            let af = self.amenity_growth_mult_rules(amenities);
+            let band = (self.amenity_growth_mult_rules(amenities) - 1.0) * 100.0;
             let lf = Self::loyalty_growth_mult(city.loyalty);
-            surplus *= hf * af * lf * (1.0 + growth_bonus / 100.0);
+            let g = (1.0 + (band + growth_bonus) / 100.0).max(0.0) * hf * lf;
+            surplus = (surplus * g * 256.0).trunc() / 256.0;
         }
         surplus
     }

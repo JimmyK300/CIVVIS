@@ -747,8 +747,13 @@ mod government_runtime_tests;
 #[cfg(test)]
 mod district_building_wonder_runtime_tests;
 
+/// Food a city of `pop` needs to grow at Standard speed (read from the game
+/// binary, see binary_rules.md pass 1 section 9): `15 + 8 (pop - 1) +
+/// (pop - 1)^1.5`, the power kept to 1/256 (not truncated to a whole
+/// number). [`Game::growth_cost`] scales it by speed and floors it once.
 pub fn growth_threshold(pop: i32) -> f64 {
-    15.0 + 8.0 * (pop - 1) as f64 + ((pop - 1) as f64).powf(1.5).trunc()
+    let power = ((pop - 1).max(0) as f64).powf(1.5);
+    15.0 + 8.0 * (pop - 1) as f64 + (power * 256.0).trunc() / 256.0
 }
 
 /// Gathering Storm victory thresholds on standard speed.
@@ -1384,8 +1389,12 @@ impl Game {
         1.0 + percent / 100.0
     }
 
+    /// Food to grow from `population`, as the game charges it: the
+    /// threshold times the speed's cost multiplier in 1/256 steps, floored
+    /// (Online: 7, 12, 16, 22 for populations 1 to 4).
     pub fn growth_cost(&self, population: i32) -> f64 {
-        self.game_speed.scale(growth_threshold(population))
+        let fx = (growth_threshold(population) * 256.0).round() as i64;
+        ((fx * i64::from(self.game_speed.cost_percent()) / 100) >> 8) as f64
     }
 
     /// Faith needed to found a pantheon, scaled by game speed like every other cost.

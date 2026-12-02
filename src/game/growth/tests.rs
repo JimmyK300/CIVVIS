@@ -21,7 +21,9 @@ fn growth_query_preserves_housing_amenity_loyalty_and_starvation_bands() {
     assert_eq!(g.city_growth_surplus(0, cid, 18.0, 4.0, 0), 2.5);
     assert_eq!(g.city_growth_surplus(0, cid, 18.0, 5.0, 0), 5.0);
     assert_eq!(g.city_growth_surplus(0, cid, 18.0, 6.0, 0), 10.0);
-    assert_eq!(g.city_growth_surplus(0, cid, 18.0, 0.0, 0), 0.0);
+    // Exactly 4 over housing still grows at a quarter (binary_rules.md pass 1
+    // section 9: growth stops only below CITY_HOUSING_LEFT_ZERO_GROWTH -4).
+    assert_eq!(g.city_growth_surplus(0, cid, 18.0, 0.0, 0), 2.5);
     assert_eq!(g.city_growth_surplus(0, cid, 18.0, 6.0, -5), 0.0);
     assert_eq!(g.city_growth_surplus(0, cid, 18.0, 6.0, 5), 12.0);
     g.cities.get_mut(&cid).unwrap().loyalty = 25.0;
