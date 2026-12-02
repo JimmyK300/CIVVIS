@@ -69,6 +69,10 @@ struct Script {
     /// City-states and the envoys in them (for --state).
     #[serde(default)]
     city_states: Vec<SavedCityState>,
+    /// Trade route slots from Great People already activated (for --state):
+    /// Ibn Fadlan and Zhang Qian each grant one (GREATPERSON_HAVE_A_FREE_TRADE_ROUTE).
+    #[serde(default)]
+    great_person_trade_capacity: i64,
     /// What each city produces this turn (for --state): its per-item
     /// production multiplier is printed (policy cards like Colonization).
     #[serde(default)]
@@ -136,13 +140,39 @@ struct TurnScript {
 struct Route {
     origin: (i32, i32),
     dest: (i32, i32),
+    /// A foreign destination (for --state): the CIVVIS roster name of the
+    /// city-state whose city stands on `dest`, or "major" for another
+    /// civilization's city (seated on the stand-in rival, seat 1). The city is
+    /// placed there when the board has none.
+    #[serde(default)]
+    foreign: Option<String>,
 }
 
 /// Start a trade route from `origin` to `dest` (both player 0's cities): an
 /// idle trader of ours is moved to the origin, or one is put there when the
 /// replay has none (its production ran late). Returns (ok, error, supplied).
 fn start_route(game: &mut Game, r: &Route) -> (bool, Option<String>, bool) {
-    let Some(dest) = city_at(game, r.dest.0, r.dest.1) else {
+    start_route_to(game, r, &BTreeMap::new())
+}
+
+/// As [`start_route`], for a destination that may be foreign: a city-state's
+/// city (its seat from `seats`, by roster name) or a major civilization's
+/// (seat 1), placed on `dest` when the board has no city there.
+fn start_route_to(game: &mut Game, r: &Route, seats: &BTreeMap<String, usize>) -> (bool, Option<String>, bool) {
+    let dest = match &r.foreign {
+        None => city_at(game, r.dest.0, r.dest.1),
+        Some(kind) => {
+            let pos = civvis::hex::offset_to_axial(r.dest.0, r.dest.1);
+            let standing = game.cities.iter().find(|(_, c)| c.pos == pos).map(|(id, _)| *id);
+            let seat = if kind == "major" { Some(1) } else { seats.get(kind).copied() };
+            match (standing, seat) {
+                (Some(id), _) => Some(id),
+                (None, Some(seat)) => Some(game.place_city(seat, pos, None)),
+                (None, None) => return (false, Some(format!("no seat for {kind}")), false),
+            }
+        }
+    };
+    let Some(dest) = dest else {
         return (false, Some("destination is not one of our cities".into()), false);
     };
     if city_at(game, r.origin.0, r.origin.1).is_none() {
@@ -160,7 +190,18 @@ fn start_route(game: &mut Game, r: &Route) -> (bool, Option<String>, bool) {
         }
         None => (place_unit(game, "trader", 0, r.origin.0, r.origin.1), true),
     };
+    // A saved route ran, so the host allowed it: the engine's fixed range
+    // limit yields to that evidence the way it yields to a host offer.
+    let origin = city_at(game, r.origin.0, r.origin.1).expect("origin checked above");
+    let offered = r.foreign.is_some()
+        && !game.observed_route_options.contains_key(&(origin, dest));
+    if offered {
+        std::sync::Arc::make_mut(&mut game.observed_route_options).insert((origin, dest), Default::default());
+    }
     let res = game.apply(0, &Action::TradeRoute { unit, city: dest });
+    if offered {
+        std::sync::Arc::make_mut(&mut game.observed_route_options).remove(&(origin, dest));
+    }
     (res.is_ok(), res.err().map(|e| format!("{e:?}")), supplied)
 }
 
@@ -444,9 +485,28 @@ fn main() {
             game.players[0].faith = 0.0;
             loaded.push(json!({"pantheon": belief, "ok": r.is_ok(), "err": r.err().map(|e| format!("{e:?}"))}));
         }
+        if script.great_person_trade_capacity != 0 {
+            *game.players[0]
+                .counters
+                .entry("great_person_trade_capacity".into())
+                .or_default() += script.great_person_trade_capacity;
+            loaded.push(json!({"great_person_trade_capacity": script.great_person_trade_capacity, "ok": true}));
+        }
+        // City-states before routes: a route may run to a city-state's city.
+        let mut cs_seats: BTreeMap<String, usize> = BTreeMap::new();
+        for cs in &script.city_states {
+            match game.load_saved_city_state(&cs.name, 0, cs.envoys, 1, cs.rival_envoys) {
+                Ok(seat) => {
+                    cs_seats.insert(cs.name.clone(), seat);
+                    loaded.push(json!({"city_state": cs.name, "ok": true, "envoys": cs.envoys,
+                        "rival_envoys": cs.rival_envoys, "suzerain": game.suzerain_of(seat)}))
+                }
+                Err(why) => loaded.push(json!({"city_state": cs.name, "error": why})),
+            }
+        }
         for route in &script.routes {
-            let (ok, err, _) = start_route(&mut game, route);
-            loaded.push(json!({"route": [route.origin, route.dest], "ok": ok, "err": err}));
+            let (ok, err, _) = start_route_to(&mut game, route, &cs_seats);
+            loaded.push(json!({"route": [route.origin, route.dest], "foreign": route.foreign, "ok": ok, "err": err}));
         }
         if let Some(gov) = &script.government {
             let r = game.apply(0, &Action::Government { government: Name::new(&short(gov, "GOVERNMENT_")) });
@@ -458,13 +518,6 @@ fn main() {
         }
         if let Some(turn) = script.turn {
             game.turn = turn;
-        }
-        for cs in &script.city_states {
-            match game.load_saved_city_state(&cs.name, 0, cs.envoys, 1, cs.rival_envoys) {
-                Ok(seat) => loaded.push(json!({"city_state": cs.name, "ok": true, "envoys": cs.envoys,
-                    "rival_envoys": cs.rival_envoys, "suzerain": game.suzerain_of(seat)})),
-                Err(why) => loaded.push(json!({"city_state": cs.name, "error": why})),
-            }
         }
         for g in &script.governors {
             let Some(cid) = city_at(&game, g.city.0, g.city.1) else {
