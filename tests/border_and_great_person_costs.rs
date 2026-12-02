@@ -65,7 +65,8 @@ fn bought_plots_do_not_raise_the_next_culture_plot() {
         })
         .unwrap();
     // Founded by a settler: a real founding counts its culture plots from 0.
-    let settler = g.spawn_unit("settler", 0, pos);
+    let (x, y) = civvis::hex::axial_to_offset(pos.0, pos.1);
+    let settler = civvis::owner_replay::place_unit(&mut g, "settler", 0, x, y);
     g.apply(0, &Action::FoundCity { unit: settler }).unwrap();
     let cid = *g.cities.iter().find(|(_, c)| c.pos == pos).map(|(id, _)| id).unwrap();
     assert_eq!(g.cities[&cid].culture_plots, Some(0));
