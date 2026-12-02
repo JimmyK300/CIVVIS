@@ -157,6 +157,11 @@ impl Game {
         if self.city_has_palace(city) {
             s.buildings += self.rules.buildings["palace"].housing;
         }
+        // Read from the game binary (binary_rules.md P5.3): the Improvements.Housing
+        // of every unpillaged improved plot of the city within 3 tiles (worked or
+        // not) is pooled and divided ONCE by TilesRequired (2), floored: 3 farms
+        // give 1, 4 give 2. Effect-based improvement housing is added whole after.
+        let mut pooled_improvement_housing = 0.0;
         for pos in city
             .owned_tiles
             .iter()
@@ -183,7 +188,7 @@ impl Game {
                     .improvements
                     .get(improvement)
                     .expect("a placed improvement is in the ruleset");
-                s.improvements += spec.housing;
+                pooled_improvement_housing += spec.housing;
                 if self.players[city.owner]
                     .civics
                     .contains(&crate::name!("colonialism"))
@@ -229,6 +234,7 @@ impl Game {
                 }
             }
         }
+        s.improvements += (pooled_improvement_housing + 1e-9).floor();
         for b in city.buildings.iter().filter(|building| {
             !city.pillaged_buildings.contains(*building)
                 && self.building_district_is_active(city, building)

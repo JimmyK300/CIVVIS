@@ -211,3 +211,31 @@ fn world_congress_meets_at_the_medieval_start_then_every_twenty_turns_online() {
     assert_eq!(g.congress_last_regular, 71);
     assert_eq!(convened, vec![51, 71], "Online: the Medieval start, then 20 turns later");
 }
+
+/// Rule 2g (P5.3): improvement housing is pooled over every unpillaged
+/// improved plot of the city within 3 tiles (worked or not) and divided once
+/// by TilesRequired 2, floored: 3 farms give 1, 4 give 2. Water: 2, coast 3,
+/// fresh 5; an Aqueduct makes it max(water + 2, 6).
+#[test]
+fn improvement_housing_halves_pool_once_and_floor() {
+    let farms = |n: usize| {
+        let mut g = game(false);
+        let spot = sites(&g, 1)[0];
+        let cid = g.place_city(0, spot, None);
+        let center = g.cities[&cid].pos;
+        let mut plots: Vec<_> = g.cities[&cid].owned_tiles.iter().copied().filter(|p| *p != center).collect();
+        plots.sort();
+        for p in plots.into_iter().take(n) {
+            let t = g.map.tiles.get_mut(&p).unwrap();
+            t.terrain = Name::new("grassland");
+            t.feature = None;
+            t.resource = None;
+            t.improvement = Some(Name::new("farm"));
+        }
+        g.city_housing_sources(&g.cities[&cid]).improvements
+    };
+    assert_eq!(farms(1), 0.0);
+    assert_eq!(farms(3), 1.0, "1.5 floors to 1");
+    assert_eq!(farms(4), 2.0);
+    assert_eq!(farms(5), 2.0);
+}
