@@ -482,8 +482,8 @@ pub use advanced::victory_portfolio::{
 pub use advanced::{
     deployment_treatments, gene, gene_ledger, gene_ledger_rows, host_only_tags, ledger_default_on,
     ledger_verdict, live_tags, repair_tags, repair_tags_on, screenable_genes, AdvancedAi,
-    AirCityAssault, ArmyUpgradeMaterialWant, Axis, BackboneConfig, BarterSpare, ExpansionCensus,
-    ForceDomain, GovernorStep, BACKBONE_GENES,
+    AirCityAssault, ArmyUpgradeMaterialWant, Axis, BackboneConfig, BarterSpare, DedicationKeyMode,
+    ExpansionCensus, ForceDomain, GovernorStep, BACKBONE_GENES,
     ForceGroup, ForcePosture, Gene, GeneLedgerApplied, GeneVerdict, GrandStrategy, GunResourceWant,
     Kind, Measure, StrategicPlan, StrategyCensus, Verdict, VictoryTarget, GENES,
     LAND_GRAB_CITY_CEILING, LAND_GRAB_CITY_FLOOR, LAND_GRAB_PIPELINE_BASE,

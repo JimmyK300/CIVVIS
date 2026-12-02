@@ -100,6 +100,7 @@ required-features = ["developer-tools"]
 [[bin]]
 name = "bench_e1"
 path = "src/bin/bench_e1.rs"
+required-features = ["developer-tools"]
 
 [features]
 # Opt-in analysis and diagnostic executables under `src/bin/`.

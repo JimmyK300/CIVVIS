@@ -6871,6 +6871,11 @@ pub struct GameOptions {
     pub max_turns: u32,
     pub city_states: usize,
     pub barbarians: bool,
+    /// Experimental opt-in (default `false`): relax the duplicate trade-route
+    /// check from one active route per `(owner, dest)` to one per
+    /// `(owner, origin, dest)`. Strictly for E1 measurement; default engine
+    /// rules are unchanged while `false`.
+    pub experimental_allow_multi_dest_trade_routes: bool,
     /// Which published game's rules this world is played by. Civilization VI
     /// is the only one modeled, and the only one this can be.
     pub base_ruleset: BaseRuleset,
@@ -7012,6 +7017,7 @@ impl GameOptions {
             max_turns,
             city_states,
             barbarians: true,
+            experimental_allow_multi_dest_trade_routes: false,
             base_ruleset: BaseRuleset::default(),
             start_era: 0,
             future_era: FutureEra::default(),
@@ -7595,6 +7601,9 @@ pub struct HostMirror {
     /// turn; native games leave the observed pool empty, so it changes nothing
     /// there.
     pub observed_wall_tier_rules: bool,
+    /// Experimental opt-in (default `false`): allow multiple active trade
+    /// routes from different origin cities into the same destination city.
+    pub experimental_allow_multi_dest_trade_routes: bool,
     /// `trade-quotes-pay-the-lump`: the seat whose own quick-deal quotes are
     /// paid as one rounded-up Gold lump whenever the payer's treasury covers
     /// it, instead of the floored lump plus a per-turn sliver that
@@ -9001,6 +9010,7 @@ impl From<GameSer> for Game {
                 observed_city_ranged_strength: Arc::new(s.observed_city_ranged_strength),
                 observed_city_max_wall_hp: Arc::new(s.observed_city_max_wall_hp),
                 observed_wall_tier_rules: false,
+                experimental_allow_multi_dest_trade_routes: false,
                 lump_quote_viewer: None,
                 nusantara_site_planner: None,
                 observed_builders_avoid_mountains: false,
@@ -9531,6 +9541,7 @@ impl Game {
             max_turns,
             city_states: num_city_states,
             barbarians,
+            experimental_allow_multi_dest_trade_routes,
             base_ruleset,
             start_era,
             future_era,
@@ -9807,6 +9818,7 @@ impl Game {
                 observed_city_ranged_strength: Arc::new(BTreeMap::new()),
                 observed_city_max_wall_hp: Arc::new(BTreeMap::new()),
                 observed_wall_tier_rules: false,
+                experimental_allow_multi_dest_trade_routes,
                 lump_quote_viewer: None,
                 nusantara_site_planner: None,
                 observed_builders_avoid_mountains: false,

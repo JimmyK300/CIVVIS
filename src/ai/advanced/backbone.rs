@@ -12,6 +12,17 @@
 use super::*;
 use crate::shared_sort::SharedSort;
 
+/// How Golden/Heroic Age dedications are keyed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DedicationKeyMode {
+    /// Keyed by world era: Classical (era 1) -> `first_golden_dedication`
+    /// (`pen_brush_and_voice`), Medieval (era 2) -> `second_golden_dedication`
+    /// (`free_inquiry`).
+    EraKeyed,
+    /// Keyed by cumulative count of Golden/Heroic ages experienced so far.
+    CountKeyed,
+}
+
 /// One ordered step in the governor title sequence.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GovernorStep {
@@ -58,9 +69,11 @@ pub struct BackboneConfig {
     pub opening_policies: Vec<&'static str>,
     /// Ordered governor appointments and promotions.
     pub governor_plan: Vec<GovernorStep>,
-    /// Preferred Dedication in the first Golden or Heroic Age.
+    /// How Golden/Heroic Age dedications are keyed (`EraKeyed` default vs `CountKeyed`).
+    pub dedication_key_mode: DedicationKeyMode,
+    /// Preferred Dedication in the first Golden/Heroic Age (or Classical era when `EraKeyed`).
     pub first_golden_dedication: &'static str,
-    /// Preferred Dedication in the second (and later) Golden or Heroic Age.
+    /// Preferred Dedication in the second Golden/Heroic Age (or Medieval era when `EraKeyed`).
     pub second_golden_dedication: &'static str,
     /// Government Plaza tier-1 building prioritized in the capital.
     pub plaza_building: &'static str,
@@ -68,14 +81,28 @@ pub struct BackboneConfig {
     pub stop_settlers_turn: u32,
     /// Empire city target (founded cities + in-flight/queued Settlers).
     pub max_cities: usize,
+    /// Interleave Settlers ahead of Market/Trader in pop 2+ cities and ahead of
+    /// capital's Plaza while expanding, capping early CH-first to `max_early_ch_cities`
+    /// until `early_ch_cap_until_turn` (B2).
+    pub interleave_settlers: bool,
+    /// Maximum cities allowed to queue Commercial Hub ahead of Settlers before
+    /// `early_ch_cap_until_turn` when `interleave_settlers` is enabled.
+    pub max_early_ch_cities: usize,
+    /// Turn until which `max_early_ch_cities` applies.
+    pub early_ch_cap_until_turn: u32,
     /// Turn around which Markets, 2-3 Builders, and early Wonders ramp up.
     pub mid_economy_turn: u32,
     /// Turn before which Campuses and Theater Squares are suppressed so early
     /// production stays on Scouts, Settlers, Commercial Hubs, and Plaza.
     pub suppress_science_until_turn: u32,
-    /// Require a city's Commercial Hub + Market before prioritizing its Campus
-    /// (capital also prioritizes Plaza).
+    /// Require a non-capital city's Commercial Hub + Market before prioritizing its Campus.
     pub campus_after_commercial_hub: bool,
+    /// Require the capital's Commercial Hub + Market before prioritizing its Campus (B6).
+    pub capital_campus_after_ch: bool,
+    /// Ancient era-score push (B4): allow one cheap Ancient wonder early, prefer
+    /// CH sites with gold adjacency >= 4 (+3 Superb District era score), slot
+    /// `god_king` for early pantheon, and prefer `monumentality` in Normal Classical age.
+    pub ancient_era_score_push: bool,
     /// Maximum Theater Squares across the whole empire (owner: 2-3).
     pub max_theater_squares: usize,
     /// Maximum Industrial Zones across the whole empire (owner: large cities only).
@@ -100,6 +127,66 @@ pub struct BackboneConfig {
     pub target_wonders: Vec<&'static str>,
     /// Suppress peacetime Walls and surplus military units when unthreatened.
     pub greedy_peace_no_walls: bool,
+}
+
+impl BackboneConfig {
+    /// Base Gathering Storm governor plan (B3): Magnus (`surplus_logistics`) in
+    /// capital, then Pingala (`connoisseur`, `researcher`) for Culture/Science,
+    /// then Liang (builder charge). Omits Moksha, who grants Faith only in base GS.
+    pub fn base_governor_plan() -> Vec<GovernorStep> {
+        vec![
+            GovernorStep {
+                governor: "magnus",
+                promotions: vec!["surplus_logistics"],
+                prefer_capital: true,
+            },
+            GovernorStep {
+                governor: "pingala",
+                promotions: vec!["connoisseur", "researcher"],
+                prefer_capital: false,
+            },
+            GovernorStep {
+                governor: "liang",
+                promotions: vec![],
+                prefer_capital: false,
+            },
+        ]
+    }
+
+    /// BBG governor plan: Magnus (`surplus_logistics`), then Moksha (2 titles;
+    /// gives Culture in BBG), then Liang, then Pingala.
+    pub fn bbg_governor_plan() -> Vec<GovernorStep> {
+        vec![
+            GovernorStep {
+                governor: "magnus",
+                promotions: vec!["surplus_logistics"],
+                prefer_capital: true,
+            },
+            GovernorStep {
+                governor: "moksha",
+                promotions: vec!["grand_inquisitor"],
+                prefer_capital: false,
+            },
+            GovernorStep {
+                governor: "liang",
+                promotions: vec![],
+                prefer_capital: false,
+            },
+            GovernorStep {
+                governor: "pingala",
+                promotions: vec!["connoisseur", "researcher"],
+                prefer_capital: false,
+            },
+        ]
+    }
+
+    /// Config tuned for BBG rules (keeps Moksha at titles 3-4).
+    pub fn for_bbg() -> Self {
+        Self {
+            governor_plan: Self::bbg_governor_plan(),
+            ..Self::default()
+        }
+    }
 }
 
 impl Default for BackboneConfig {
@@ -129,39 +216,21 @@ impl Default for BackboneConfig {
             tier1_gov: "classical_republic",
             tier2_gov: "monarchy",
             opening_policies: vec!["urban_planning", "survey"],
-            governor_plan: vec![
-                GovernorStep {
-                    governor: "magnus",
-                    promotions: vec!["surplus_logistics"],
-                    prefer_capital: true,
-                },
-                GovernorStep {
-                    // Note: Moksha's Culture bonus is a BBG rule; under base GS
-                    // rules Moksha grants Faith/religious bonuses only, but is
-                    // kept in the owner's title order and flagged in E1 output.
-                    governor: "moksha",
-                    promotions: vec!["grand_inquisitor"],
-                    prefer_capital: false,
-                },
-                GovernorStep {
-                    governor: "liang",
-                    promotions: vec![],
-                    prefer_capital: false,
-                },
-                GovernorStep {
-                    governor: "pingala",
-                    promotions: vec!["connoisseur", "researcher"],
-                    prefer_capital: false,
-                },
-            ],
+            governor_plan: Self::base_governor_plan(),
+            dedication_key_mode: DedicationKeyMode::EraKeyed,
             first_golden_dedication: "pen_brush_and_voice",
             second_golden_dedication: "free_inquiry",
             plaza_building: "audience_chamber",
             stop_settlers_turn: 58,
             max_cities: 11,
+            interleave_settlers: false,
+            max_early_ch_cities: 2,
+            early_ch_cap_until_turn: 40,
             mid_economy_turn: 30,
-            suppress_science_until_turn: 32,
+            suppress_science_until_turn: 26,
             campus_after_commercial_hub: true,
+            capital_campus_after_ch: false,
+            ancient_era_score_push: false,
             max_theater_squares: 2,
             max_industrial_zones: 3,
             industrial_zone_min_pop: 6,
@@ -390,29 +459,75 @@ impl AdvancedAi {
     }
 
     /// Hook 5 (Dedications): in Golden/Heroic ages pick `first_golden_dedication`
-    /// (`pen_brush_and_voice`) for the first golden age and `second_golden_dedication`
-    /// (`free_inquiry`) for the second+; Normal/Dark ages fall back to Banking.
+    /// (`pen_brush_and_voice`) for Classical / 1st golden age and
+    /// `second_golden_dedication` (`free_inquiry`) for Medieval / 2nd+ golden age,
+    /// controlled by `cfg.dedication_key_mode` (B1). When `ancient_era_score_push`
+    /// is enabled (B4), Normal Classical ages prefer `monumentality` (+1 era score
+    /// per district) so the bot earns a Medieval Golden Age.
     pub(super) fn backbone_choose_dedications(&mut self, g: &mut Game, pid: usize) -> bool {
         let Some(cfg) = self.backbone.clone() else {
             return false;
         };
-        if !matches!(g.players[pid].age.as_str(), "golden" | "heroic") {
+        let is_golden = matches!(g.players[pid].age.as_str(), "golden" | "heroic");
+        if !is_golden {
+            if cfg.ancient_era_score_push && g.world_era == 1 {
+                if g.available_dedications(pid).is_empty() {
+                    return true;
+                }
+                let order = [
+                    "monumentality",
+                    "pen_brush_and_voice",
+                    "free_inquiry",
+                    "exodus_of_the_evangelists",
+                ];
+                let place = |name: &Name| {
+                    order
+                        .iter()
+                        .position(|pref| *pref == name.as_str())
+                        .unwrap_or(order.len())
+                };
+                loop {
+                    let mut offered = g.available_dedications(pid);
+                    if offered.is_empty() {
+                        break;
+                    }
+                    offered.sort_by_shared(|l, r| place(l).cmp(&place(r)).then(l.cmp(r)));
+                    let mut progressed = false;
+                    for dedication in offered {
+                        if g.apply(pid, &Action::ChooseDedication { dedication })
+                            .is_ok()
+                        {
+                            progressed = true;
+                            break;
+                        }
+                    }
+                    if !progressed {
+                        break;
+                    }
+                }
+                return true;
+            }
             return false;
         }
         if g.available_dedications(pid).is_empty() {
             return true;
         }
-        let is_first_golden = if self.backbone_state.last_golden_dedication_era == Some(g.world_era)
-        {
-            self.backbone_state.golden_ages_dedicated <= 1
-        } else {
-            self.backbone_state.golden_ages_dedicated == 0
+        let use_first = match cfg.dedication_key_mode {
+            DedicationKeyMode::EraKeyed => g.world_era <= 1,
+            DedicationKeyMode::CountKeyed => {
+                let first = if self.backbone_state.last_golden_dedication_era == Some(g.world_era) {
+                    self.backbone_state.golden_ages_dedicated <= 1
+                } else {
+                    self.backbone_state.golden_ages_dedicated == 0
+                };
+                if self.backbone_state.last_golden_dedication_era != Some(g.world_era) {
+                    self.backbone_state.last_golden_dedication_era = Some(g.world_era);
+                    self.backbone_state.golden_ages_dedicated += 1;
+                }
+                first
+            }
         };
-        if self.backbone_state.last_golden_dedication_era != Some(g.world_era) {
-            self.backbone_state.last_golden_dedication_era = Some(g.world_era);
-            self.backbone_state.golden_ages_dedicated += 1;
-        }
-        let order: [&str; 6] = if is_first_golden {
+        let order: [&str; 6] = if use_first {
             [
                 cfg.first_golden_dedication,
                 cfg.second_golden_dedication,
@@ -421,7 +536,7 @@ impl AdvancedAi {
                 "heartbeat_of_steam",
                 "hic_sunt_dracones",
             ]
-        } else {
+        } else if g.world_era <= 2 || cfg.dedication_key_mode == DedicationKeyMode::CountKeyed {
             [
                 cfg.second_golden_dedication,
                 cfg.first_golden_dedication,
@@ -429,6 +544,15 @@ impl AdvancedAi {
                 "reform_the_coinage",
                 "heartbeat_of_steam",
                 "hic_sunt_dracones",
+            ]
+        } else {
+            [
+                "heartbeat_of_steam",
+                "reform_the_coinage",
+                "monumentality",
+                "hic_sunt_dracones",
+                cfg.second_golden_dedication,
+                cfg.first_golden_dedication,
             ]
         };
         let place = |name: &Name| {
@@ -518,7 +642,10 @@ impl AdvancedAi {
             front.push("expropriation");
             front.push("colonization");
         }
-        // Opening cards: Urban Planning (+1 prod all cities) & Survey (2x recon XP).
+        // Opening cards: God King (B4 early pantheon until founded), Urban Planning, Survey.
+        if cfg.ancient_era_score_push && g.players[pid].pantheon.is_none() && g.turn <= 30 {
+            front.push("god_king");
+        }
         for card in &cfg.opening_policies {
             if *card == "survey" && !has_scouts {
                 continue;
@@ -892,6 +1019,11 @@ impl AdvancedAi {
         family: &str,
     ) -> Option<Item> {
         let fam = Name::new(family);
+        let push_ch4 = family == "commercial_hub"
+            && self
+                .backbone
+                .as_ref()
+                .is_some_and(|c| c.ancient_era_score_push);
         let items = g.producible_items(pid, cid);
         items
             .into_iter()
@@ -902,12 +1034,20 @@ impl AdvancedAi {
                 let adj = |it: &Item| match it {
                     Item::District { district, pos } => {
                         let y = g.district_yields(*district, *pos);
-                        y.science * 4.0
+                        let mut score = y.science * 4.0
                             + y.production * 3.5
                             + y.culture * 3.5
                             + y.gold * 2.5
                             + y.faith * 1.5
-                            + y.food * 2.0
+                            + y.food * 2.0;
+                        // B4: +4 gold adjacency CH earns +3 Superb District Era Score.
+                        if push_ch4 {
+                            let base_gold = g.rules.districts[*district].yields.gold;
+                            if (y.gold - base_gold) >= 4.0 {
+                                score += 60.0;
+                            }
+                        }
+                        score
                     }
                     _ => 0.0,
                 };
@@ -915,6 +1055,38 @@ impl AdvancedAi {
                     .total_cmp(&adj(b))
                     .then_with(|| format!("{b:?}").cmp(&format!("{a:?}")))
             })
+    }
+
+    /// Helper: find a producible cheap Ancient wonder for B4 era-score push.
+    fn backbone_ancient_wonder_item(
+        &self,
+        g: &Game,
+        pid: usize,
+        cid: u32,
+        max_turns: f64,
+    ) -> Option<Item> {
+        let items = g.producible_items(pid, cid);
+        for want in [
+            "temple_artemis",
+            "pyramids",
+            "hanging_gardens",
+            "oracle",
+            "etemenanki",
+            "stonehenge",
+            "great_bath",
+        ] {
+            let want_name = Name::new(want);
+            if let Some(item) = items
+                .iter()
+                .find(|it| matches!(it, Item::Wonder { wonder, .. } if *wonder == want_name))
+            {
+                let turns = self.production_build_turns(g, pid, cid, item);
+                if turns <= max_turns {
+                    return Some(item.clone());
+                }
+            }
+        }
+        None
     }
 
     /// Helper: find a producible wonder from `cfg.target_wonders` finishable within `max_turns`.
@@ -1026,6 +1198,31 @@ impl AdvancedAi {
                 }
                 if bought_this_round {
                     continue;
+                }
+            }
+
+            // 1b (B2): When interleaving settlers, buy an expansion Settler right
+            // after an open-slot Trader (ahead of Market/Builder/Monument/Library)
+            // while inside the expansion window and under max_cities.
+            if cfg.interleave_settlers {
+                let total_cities_and_settlers = city_ids.len() + counts.settlers;
+                if g.turn < cfg.stop_settlers_turn && total_cities_and_settlers < cfg.max_cities {
+                    let mut scities = city_ids.clone();
+                    scities.sort_by_shared(|a, b| {
+                        g.cities[b].pop.cmp(&g.cities[a].pop).then_with(|| a.cmp(b))
+                    });
+                    for cid in scities {
+                        if g.cities[&cid].pop >= 2
+                            && Self::backbone_try_buy_unit(g, pid, cid, "settler")
+                        {
+                            bought_this_round = true;
+                            bought_any = true;
+                            break;
+                        }
+                    }
+                    if bought_this_round {
+                        continue;
+                    }
                 }
             }
 
@@ -1200,8 +1397,16 @@ impl AdvancedAi {
             let has_plaza_here =
                 g.city_has_district_family(&g.cities[&cid], crate::name!("government_plaza"));
             let empire_has_plaza = Self::backbone_district_count(g, pid, "government_plaza") > 0;
+            let empire_ch = Self::backbone_district_count(g, pid, "commercial_hub");
             let empire_iz = Self::backbone_district_count(g, pid, "industrial_zone");
             let empire_ts = Self::backbone_district_count(g, pid, "theater_square");
+            let empire_wonders: usize = city_ids
+                .iter()
+                .map(|c| {
+                    g.cities[c].wonders.len()
+                        + usize::from(matches!(g.cities[c].queue.first(), Some(Item::Wonder { .. })))
+                })
+                .sum();
             let has_monument = g.cities[&cid].buildings.contains(&crate::name!("monument"));
             let has_granary = g.cities[&cid].buildings.contains(&crate::name!("granary"));
             let housing_bound = city_pop as f64 + 1.0 >= g.city_housing(&g.cities[&cid]);
@@ -1255,6 +1460,44 @@ impl AdvancedAi {
                         pick = Some(mon);
                     }
                 }
+                // B4: Allow one cheap Ancient wonder in the capital before the Classical
+                // era closes to secure +4 Era Score for a Classical Golden Age.
+                if pick.is_none()
+                    && cfg.ancient_era_score_push
+                    && g.world_era == 0
+                    && g.turn >= 16
+                    && city_ids.len() >= 2
+                    && empire_wonders == 0
+                {
+                    pick = self.backbone_ancient_wonder_item(g, pid, cid, 12.0);
+                }
+                // B2: Interleaved settlers in capital come ahead of Plaza, Market, and Trader.
+                if pick.is_none() && cfg.interleave_settlers && want_more_cities && counts.settlers < 4
+                {
+                    let settler = Item::Unit {
+                        unit: crate::name!("settler"),
+                    };
+                    if g.can_produce(pid, cid, &settler) {
+                        pick = Some(settler);
+                    }
+                }
+                // B6: When capital campus is not gated on CH+Market, allow early
+                // capital Campus + Library once suppression lifts.
+                if pick.is_none()
+                    && !cfg.capital_campus_after_ch
+                    && g.turn >= cfg.suppress_science_until_turn
+                {
+                    if !has_campus {
+                        pick = self.backbone_best_district_item(g, pid, cid, "campus");
+                    } else if !g.cities[&cid].buildings.contains(&crate::name!("library")) {
+                        let lib = Item::Building {
+                            building: crate::name!("library"),
+                        };
+                        if g.can_produce(pid, cid, &lib) {
+                            pick = Some(lib);
+                        }
+                    }
+                }
                 if pick.is_none() {
                     // 1. Commercial Hub -> Market immediately as soon as Currency is in.
                     if !has_ch {
@@ -1289,7 +1532,7 @@ impl AdvancedAi {
                         pick = Some(trader);
                     }
                 }
-                // 3. Capital expansion Settlers (before stop_settlers_turn and under max_cities).
+                // 3. Capital expansion Settlers (non-interleaved order).
                 if pick.is_none() && want_more_cities && counts.settlers < 4 {
                     let settler = Item::Unit {
                         unit: crate::name!("settler"),
@@ -1319,7 +1562,7 @@ impl AdvancedAi {
                 // 6. Campus -> Library -> University -> Research Lab after CH+Market & suppression turn.
                 if pick.is_none()
                     && g.turn >= cfg.suppress_science_until_turn
-                    && (!cfg.campus_after_commercial_hub || (has_ch && has_market))
+                    && (!cfg.capital_campus_after_ch || (has_ch && has_market))
                 {
                     if !has_campus {
                         pick = self.backbone_best_district_item(g, pid, cid, "campus");
@@ -1423,7 +1666,30 @@ impl AdvancedAi {
                     }
                 }
 
-                // 3. Commercial Hub first in every city once Currency unlocks!
+                // 3. Commercial Hub (under B2, cap CH-first to `max_early_ch_cities`
+                //    until `early_ch_cap_until_turn`, and put Settlers ahead of Market/Trader).
+                let early_ch_capped = cfg.interleave_settlers
+                    && want_more_cities
+                    && g.turn < cfg.early_ch_cap_until_turn
+                    && empire_ch >= cfg.max_early_ch_cities;
+                if pick.is_none() && !has_ch && !early_ch_capped {
+                    pick = self.backbone_best_district_item(g, pid, cid, "commercial_hub");
+                }
+                // 3b (B2): Interleaved expansion Settlers ahead of Market, Trader, and
+                //          (when early_ch_capped) extra Commercial Hubs in pop>=2 cities.
+                if pick.is_none()
+                    && cfg.interleave_settlers
+                    && want_more_cities
+                    && city_pop >= 2
+                    && counts.settlers < 4
+                {
+                    let settler = Item::Unit {
+                        unit: crate::name!("settler"),
+                    };
+                    if g.can_produce(pid, cid, &settler) {
+                        pick = Some(settler);
+                    }
+                }
                 if pick.is_none() && !has_ch {
                     pick = self.backbone_best_district_item(g, pid, cid, "commercial_hub");
                 }
@@ -1757,6 +2023,68 @@ mod tests {
         g.players[0].dedications.clear();
         assert!(ai.backbone_choose_dedications(&mut g, 0));
         assert!(g.players[0].dedications.contains("free_inquiry"));
+    }
+
+    #[test]
+    fn backbone_b1_normal_classical_then_golden_medieval_picks_free_inquiry() {
+        // EraKeyed (default): Normal Classical -> Golden Medieval picks free_inquiry.
+        let mut g = test_game(106);
+        let mut ai = AdvancedAi::with_backbone(BackboneConfig::default());
+        ai.take_turn(&mut g, 0);
+        g.current = 0;
+
+        g.world_era = 1;
+        g.players[0].age = "normal".to_string();
+        g.players[0].dedication_choices = 1;
+        g.players[0].dedications.clear();
+        assert!(!ai.backbone_choose_dedications(&mut g, 0));
+
+        g.world_era = 2;
+        g.players[0].age = "golden".to_string();
+        g.players[0].dedication_choices = 1;
+        g.players[0].dedications.clear();
+        assert!(ai.backbone_choose_dedications(&mut g, 0));
+        assert!(
+            g.players[0].dedications.contains("free_inquiry"),
+            "EraKeyed must pick free_inquiry in a Medieval golden age after Normal Classical"
+        );
+
+        // CountKeyed: Normal Classical -> Golden Medieval treats it as first golden age.
+        let mut cfg_count = BackboneConfig::default();
+        cfg_count.dedication_key_mode = DedicationKeyMode::CountKeyed;
+        let mut g2 = test_game(106);
+        let mut ai2 = AdvancedAi::with_backbone(cfg_count);
+        ai2.take_turn(&mut g2, 0);
+        g2.current = 0;
+
+        g2.world_era = 2;
+        g2.players[0].age = "golden".to_string();
+        g2.players[0].dedication_choices = 1;
+        g2.players[0].dedications.clear();
+        assert!(ai2.backbone_choose_dedications(&mut g2, 0));
+        assert!(g2.players[0].dedications.contains("pen_brush_and_voice"));
+    }
+
+    #[test]
+    fn backbone_b3_default_base_config_has_no_moksha_and_bbg_keeps_moksha() {
+        let base = BackboneConfig::default();
+        assert!(
+            !base.governor_plan.iter().any(|s| s.governor == "moksha"),
+            "base GS governor plan must not spend titles 3-4 on Moksha"
+        );
+        assert_eq!(base.governor_plan[0].governor, "magnus");
+        assert_eq!(base.governor_plan[1].governor, "pingala");
+        assert_eq!(base.governor_plan[2].governor, "liang");
+
+        let bbg = BackboneConfig::for_bbg();
+        assert_eq!(bbg.governor_plan[1].governor, "moksha");
+
+        // Verify defaults match best measured ablation (B1+B3+B6, B2 off, B4 off).
+        assert_eq!(base.dedication_key_mode, DedicationKeyMode::EraKeyed);
+        assert!(!base.interleave_settlers);
+        assert!(!base.capital_campus_after_ch);
+        assert_eq!(base.suppress_science_until_turn, 26);
+        assert!(!base.ancient_era_score_push);
     }
 
     #[test]

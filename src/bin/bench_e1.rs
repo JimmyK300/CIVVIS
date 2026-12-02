@@ -5,8 +5,8 @@
 //! Usage:
 //!   cargo run --profile ci --bin bench_e1 -- --seeds 8 --threads 4 [--barbarians] [--out results.json]
 
-use civvis::ai::Ai;
-use civvis::game::{Game, GameOptions, TurnStats};
+use civvis::ai::{AdvancedAi, Ai, BackboneConfig, DedicationKeyMode};
+use civvis::game::{Game, GameOptions, TurnStats, VictoryConditions};
 use civvis::name::Name;
 use civvis::strategies;
 use serde::Serialize;
@@ -37,6 +37,9 @@ struct GameTelemetry {
     seat: usize,
     civ: String,
     turns_played: u32,
+    winner: Option<usize>,
+    victory_type: Option<String>,
+    seat_alive: bool,
     curve: BTreeMap<u32, TurnPoint>,
     // Timing checkpoints (owner pace)
     t_settler_1: Option<u32>,
@@ -55,6 +58,8 @@ struct GameTelemetry {
     cities_t60: u32,
     classical_age: String,
     medieval_age: String,
+    classical_dedication: String,
+    medieval_dedication: String,
     // Per-game final counts
     commercial_hubs: usize,
     markets: usize,
@@ -78,33 +83,119 @@ struct GameTelemetry {
     governors: Vec<String>,
 }
 
+fn parse_bot_spec(spec: &str) -> (Box<dyn Ai + Send>, bool) {
+    let (base, multi_route) = match spec.strip_suffix("+multi_route") {
+        Some(b) => (b, true),
+        None => (spec, false),
+    };
+    let ai: Box<dyn Ai + Send> = match base {
+        "e1_orig" => {
+            let mut cfg = BackboneConfig::default();
+            cfg.dedication_key_mode = DedicationKeyMode::CountKeyed;
+            cfg.interleave_settlers = false;
+            cfg.governor_plan = BackboneConfig::bbg_governor_plan();
+            cfg.suppress_science_until_turn = 32;
+            cfg.capital_campus_after_ch = true;
+            Box::new(AdvancedAi::with_backbone(cfg))
+        }
+        "b123" => {
+            let mut cfg = BackboneConfig::default();
+            cfg.interleave_settlers = true;
+            cfg.suppress_science_until_turn = 32;
+            cfg.capital_campus_after_ch = true;
+            Box::new(AdvancedAi::with_backbone(cfg))
+        }
+        "b123_no_b1" => {
+            let mut cfg = BackboneConfig::default();
+            cfg.dedication_key_mode = DedicationKeyMode::CountKeyed;
+            cfg.interleave_settlers = true;
+            cfg.suppress_science_until_turn = 32;
+            cfg.capital_campus_after_ch = true;
+            Box::new(AdvancedAi::with_backbone(cfg))
+        }
+        "b123_no_b2" => {
+            let mut cfg = BackboneConfig::default();
+            cfg.interleave_settlers = false;
+            cfg.suppress_science_until_turn = 32;
+            cfg.capital_campus_after_ch = true;
+            Box::new(AdvancedAi::with_backbone(cfg))
+        }
+        "b123_no_b3" => {
+            let mut cfg = BackboneConfig::default();
+            cfg.interleave_settlers = true;
+            cfg.governor_plan = BackboneConfig::bbg_governor_plan();
+            cfg.suppress_science_until_turn = 32;
+            cfg.capital_campus_after_ch = true;
+            Box::new(AdvancedAi::with_backbone(cfg))
+        }
+        "b123_b4" => {
+            let mut cfg = BackboneConfig::default();
+            cfg.interleave_settlers = true;
+            cfg.ancient_era_score_push = true;
+            cfg.suppress_science_until_turn = 32;
+            cfg.capital_campus_after_ch = true;
+            Box::new(AdvancedAi::with_backbone(cfg))
+        }
+        "b123_b6" => {
+            let mut cfg = BackboneConfig::default();
+            cfg.interleave_settlers = true;
+            cfg.suppress_science_until_turn = 26;
+            cfg.capital_campus_after_ch = false;
+            Box::new(AdvancedAi::with_backbone(cfg))
+        }
+        "b123_b4_b6" => {
+            let mut cfg = BackboneConfig::default();
+            cfg.interleave_settlers = true;
+            cfg.ancient_era_score_push = true;
+            cfg.suppress_science_until_turn = 26;
+            cfg.capital_campus_after_ch = false;
+            Box::new(AdvancedAi::with_backbone(cfg))
+        }
+        other => strategies::find(other)
+            .unwrap_or_else(|| panic!("unknown strategy or variant `{other}`"))
+            .build(),
+    };
+    (ai, multi_route)
+}
+
 fn build_bot(name: &str) -> Box<dyn Ai + Send> {
-    strategies::find(name)
-        .unwrap_or_else(|| panic!("unknown strategy `{name}`"))
-        .build()
+    parse_bot_spec(name).0
 }
 
 fn run_single_game(
     bot_name: &str,
     opponent_name: &str,
+    players: usize,
     seed: u64,
     seat: usize,
     city_states: usize,
     max_turns: u32,
     barbarians: bool,
+    force_multi_route: bool,
 ) -> GameTelemetry {
-    let mut opts = GameOptions::new(2, 74, 46, seed, max_turns, city_states);
+    let (bot_ai, spec_multi_route) = parse_bot_spec(bot_name);
+    let mut opts = GameOptions::new(players, 74, 46, seed, max_turns, city_states);
     opts.difficulty = "prince".to_string();
     opts.speed = "online".to_string();
     opts.barbarians = barbarians;
+    opts.victory_conditions = VictoryConditions {
+        science: true,
+        culture: true,
+        score: true,
+        religious: false,
+        diplomatic: false,
+        domination: false,
+    };
+    opts.experimental_allow_multi_dest_trade_routes = force_multi_route || spec_multi_route;
 
     let mut g = Game::new_with(opts);
+    let mut bot_ai_opt = Some(bot_ai);
     let mut ais: Vec<Box<dyn Ai + Send>> = Vec::with_capacity(g.players.len());
     for pid in 0..g.players.len() {
         if g.players[pid].is_minor || g.players[pid].is_barbarian {
             ais.push(Box::new(civvis::ai::BasicAi::new()));
         } else if pid == seat {
-            ais.push(build_bot(bot_name));
+            ais.push(bot_ai_opt.take().unwrap());
         } else {
             ais.push(build_bot(opponent_name));
         }
@@ -171,11 +262,25 @@ fn run_single_game(
         *prev_trader_stock = cur_trader_stock;
         *max_active_routes = (*max_active_routes).max(active_r);
 
-        if g.world_era == 1 && tel.classical_age.is_empty() {
-            tel.classical_age = p.age.clone();
+        if g.world_era == 1 {
+            if tel.classical_age.is_empty() {
+                tel.classical_age = p.age.clone();
+            }
+            if tel.classical_dedication.is_empty() && !p.dedications.is_empty() {
+                let mut deds: Vec<String> = p.dedications.iter().cloned().collect();
+                deds.sort();
+                tel.classical_dedication = deds.join("+");
+            }
         }
-        if g.world_era == 2 && tel.medieval_age.is_empty() {
-            tel.medieval_age = p.age.clone();
+        if g.world_era == 2 {
+            if tel.medieval_age.is_empty() {
+                tel.medieval_age = p.age.clone();
+            }
+            if tel.medieval_dedication.is_empty() && !p.dedications.is_empty() {
+                let mut deds: Vec<String> = p.dedications.iter().cloned().collect();
+                deds.sort();
+                tel.medieval_dedication = deds.join("+");
+            }
         }
 
         let cids = g.player_city_ids(seat);
@@ -281,6 +386,9 @@ fn run_single_game(
     }
 
     tel.turns_played = g.turn;
+    tel.winner = g.winner;
+    tel.victory_type = g.victory_type.clone();
+    tel.seat_alive = g.players[seat].alive;
     tel.settlers_built = settlers_built;
     tel.builders_built = builders_built;
     tel.traders_built = traders_built;
@@ -397,10 +505,15 @@ fn fmt_opt(stat: (f64, usize, usize)) -> String {
     }
 }
 
-fn print_summary(bot: &str, rows: &[GameTelemetry]) {
+fn print_summary(bot: &str, rows: &[GameTelemetry], players: usize, city_states: usize, max_turns: u32) {
     let n = rows.len() as f64;
     println!("\n======================================================================");
-    println!("BOT: {bot} (N = {} games, 74x46, 2p vs stock, Online, Prince)", rows.len());
+    println!(
+        "BOT: {bot} (N = {} games, 74x46, {}p vs stock, {} CS, Online, Prince, vic=sci+cul+score)",
+        rows.len(),
+        players,
+        city_states
+    );
     println!("======================================================================");
     println!(
         "{:>4} | {:>6} | {:>6} | {:>7} | {:>7} | {:>8} | {:>8} | {:>7} | {:>7}",
@@ -444,11 +557,52 @@ fn print_summary(bot: &str, rows: &[GameTelemetry]) {
     );
     let mut cls_ages: BTreeMap<&str, usize> = BTreeMap::new();
     let mut med_ages: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut cls_golden = 0usize;
+    let mut med_golden_heroic = 0usize;
+    let mut med_fi = 0usize;
+    let mut early_lt_max = 0usize;
+    let mut early_lt_100 = 0usize;
+    let mut early_reasons: BTreeMap<String, usize> = BTreeMap::new();
     for r in rows {
         *cls_ages.entry(r.classical_age.as_str()).or_default() += 1;
         *med_ages.entry(r.medieval_age.as_str()).or_default() += 1;
+        if r.classical_age == "golden" {
+            cls_golden += 1;
+        }
+        if matches!(r.medieval_age.as_str(), "golden" | "heroic") {
+            med_golden_heroic += 1;
+            if r.medieval_dedication.contains("free_inquiry") {
+                med_fi += 1;
+            }
+        }
+        if r.turns_played < max_turns {
+            early_lt_max += 1;
+            if r.turns_played < 100 {
+                early_lt_100 += 1;
+            }
+            let who = match r.winner {
+                Some(w) if w == r.seat => "seat_won",
+                Some(_) => "rival_won",
+                None => "no_winner",
+            };
+            let vtype = r.victory_type.as_deref().unwrap_or("none");
+            let alive_s = if r.seat_alive { "alive" } else { "eliminated" };
+            *early_reasons
+                .entry(format!("{vtype}/{who}/{alive_s}"))
+                .or_default() += 1;
+        }
     }
-    println!("  Classical Ages: {cls_ages:?}  |  Medieval Ages: {med_ages:?}");
+    println!(
+        "  Classical Ages: {cls_ages:?} ({:.1}% golden)  |  Medieval Ages: {med_ages:?} ({:.1}% golden/heroic, {:.1}% Med Free Inquiry)",
+        100.0 * cls_golden as f64 / n,
+        100.0 * med_golden_heroic as f64 / n,
+        100.0 * med_fi as f64 / n,
+    );
+    println!(
+        "  Early Ends (<T{max_turns}): {early_lt_max}/{} (<T100: {early_lt_100}/{}) | Breakdown: {early_reasons:?}",
+        rows.len(),
+        rows.len()
+    );
 
     println!("\n--- Per-Game Build Totals (mean over {} games) ---", rows.len());
     println!(
@@ -489,6 +643,20 @@ fn print_summary(bot: &str, rows: &[GameTelemetry]) {
     }
     println!("  1st Golden Dedication: {ded1:?}");
     println!("  2nd Golden Dedication: {ded2:?}");
+    let mut xtab: BTreeMap<(String, String, String, String), usize> = BTreeMap::new();
+    for r in rows {
+        let key = (
+            if r.classical_age.is_empty() { "none".to_string() } else { r.classical_age.clone() },
+            if r.classical_dedication.is_empty() { "none".to_string() } else { r.classical_dedication.clone() },
+            if r.medieval_age.is_empty() { "none".to_string() } else { r.medieval_age.clone() },
+            if r.medieval_dedication.is_empty() { "none".to_string() } else { r.medieval_dedication.clone() },
+        );
+        *xtab.entry(key).or_default() += 1;
+    }
+    println!("  Age x Dedication Cross-Tab (cls_age, cls_ded -> med_age, med_ded: count):");
+    for ((ca, cd, ma, md), cnt) in &xtab {
+        println!("    {ca:>6} ({cd:<22}) -> {ma:>6} ({md:<22}): {cnt}");
+    }
 
     // E1 pass mark check: sci/citizen >= 2.0 by T65-75 AND sci >= 150 at T75 with >= 8 cities
     let t65_spz = rows
@@ -521,9 +689,11 @@ fn main() {
     let mut seeds_n: usize = 8;
     let mut start_seed: u64 = 70_001;
     let mut threads: usize = 4;
+    let mut players: usize = 2;
     let mut city_states: usize = 5;
     let mut max_turns: u32 = 120;
     let mut barbarians: bool = false;
+    let mut multi_route: bool = false;
     let mut out_path: Option<String> = None;
     let mut bots: Vec<String> = vec!["backbone".to_string(), "moonshot".to_string()];
 
@@ -542,6 +712,10 @@ fn main() {
                 i += 1;
                 threads = args[i].parse().expect("invalid --threads");
             }
+            "--players" => {
+                i += 1;
+                players = args[i].parse().expect("invalid --players");
+            }
             "--city-states" => {
                 i += 1;
                 city_states = args[i].parse().expect("invalid --city-states");
@@ -552,6 +726,9 @@ fn main() {
             }
             "--barbarians" => {
                 barbarians = true;
+            }
+            "--experimental-multi-route" => {
+                multi_route = true;
             }
             "--bots" => {
                 i += 1;
@@ -568,16 +745,17 @@ fn main() {
 
     let t0 = Instant::now();
     println!(
-        "E1 Benchmark: bots={bots:?}, seeds={seeds_n} (start={start_seed}, x2 seats = {} games/bot), threads={threads}, 74x46, cs={city_states}, turns={max_turns}, barbarians={barbarians}",
-        seeds_n * 2
+        "E1 Benchmark: bots={bots:?}, players={players}, seeds={seeds_n} (start={start_seed}, x{players} seats = {} games/bot), threads={threads}, 74x46, cs={city_states}, turns={max_turns}, barbarians={barbarians}, vic=sci+cul+score",
+        seeds_n * players
     );
 
     let mut jobs: Vec<(String, u64, usize)> = Vec::new();
     for bot in &bots {
         for s in 0..seeds_n {
             let seed = start_seed + s as u64;
-            jobs.push((bot.clone(), seed, 0));
-            jobs.push((bot.clone(), seed, 1));
+            for seat in 0..players {
+                jobs.push((bot.clone(), seed, seat));
+            }
         }
     }
 
@@ -594,14 +772,25 @@ fn main() {
                     break;
                 }
                 let (ref bot, seed, seat) = jobs[idx];
-                let tel = run_single_game(bot, "stock", seed, seat, city_states, max_turns, barbarians);
+                let tel = run_single_game(
+                    bot,
+                    "stock",
+                    players,
+                    seed,
+                    seat,
+                    city_states,
+                    max_turns,
+                    barbarians,
+                    multi_route,
+                );
                 let finished = done.fetch_add(1, Ordering::Relaxed) + 1;
                 if finished % 4 == 0 || finished == total_jobs {
                     eprintln!(
-                        "[e1] {finished}/{total_jobs} done ({:.1}s) last={bot} s={seed} seat={seat} T75_sci={:.1} cities_T60={}",
+                        "[e1] {finished}/{total_jobs} done ({:.1}s) last={bot} s={seed} seat={seat} T75_sci={:.1} cities_T60={} turns={}",
                         t0.elapsed().as_secs_f64(),
                         tel.curve.get(&75).map_or(0.0, |p| p.science),
-                        tel.cities_t60
+                        tel.cities_t60,
+                        tel.turns_played
                     );
                 }
                 results.lock().unwrap().push(tel);
@@ -612,7 +801,7 @@ fn main() {
     let all = results.into_inner().unwrap();
     for bot in &bots {
         let subset: Vec<GameTelemetry> = all.iter().filter(|r| r.bot == *bot).cloned().collect();
-        print_summary(bot, &subset);
+        print_summary(bot, &subset, players, city_states, max_turns);
     }
 
     if let Some(path) = out_path {

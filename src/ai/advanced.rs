@@ -34,7 +34,7 @@ mod assessment;
 mod attack_goes_once_a_turn;
 /// Scripted competitive-sim `backbone` teacher bot hooks and config.
 pub(crate) mod backbone;
-pub use backbone::{BackboneConfig, GovernorStep, BACKBONE_GENES};
+pub use backbone::{BackboneConfig, DedicationKeyMode, GovernorStep, BACKBONE_GENES};
 mod builder_operation_refusals;
 /// Builders: job ranking, improvement values, the Builder and special-improver
 /// steps. See `advanced/builders.rs`.
@@ -25821,9 +25821,13 @@ impl AdvancedAi {
             .filter_map(|origin| {
                 self.best_trade_route_destination(g, pid, origin, strategy)
                     .map(|(value, _)| {
-                        (
+                        let adjusted = if self.backbone.is_some() {
                             value + self.backbone_trade_origin_adjustment(g, origin)
-                                - g.wdist(from, g.cities[&origin].pos) as f64 * 1.5,
+                        } else {
+                            value
+                        };
+                        (
+                            adjusted - g.wdist(from, g.cities[&origin].pos) as f64 * 1.5,
                             origin,
                         )
                     })
@@ -25917,7 +25921,9 @@ impl AdvancedAi {
             value += self.international_gold_route_premium(g, pid, city.owner, yields);
         }
         value += self.early_route_production_premium(g, yields);
-        value += self.backbone_trade_route_bonus(g, pid, city, yields);
+        if self.backbone.is_some() {
+            value += self.backbone_trade_route_bonus(g, pid, city, yields);
+        }
 
         value
     }

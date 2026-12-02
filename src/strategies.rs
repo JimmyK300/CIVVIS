@@ -136,16 +136,6 @@ pub const ROSTER: &[PlayerStrategy] = &[
         aliases: &[],
     },
     PlayerStrategy {
-        id: "backbone",
-        handle: "BackboneSim",
-        tilt: "Science · Sim",
-        blurb: "Competitive sim opening: Commercial Hubs, internal trade, Feudalism builder wave, then Campuses.",
-        chassis: Chassis::Deployment,
-        target: Some(VictoryTarget::Science),
-        genes: crate::ai::BACKBONE_GENES,
-        aliases: &[],
-    },
-    PlayerStrategy {
         id: "tourist",
         handle: "TouristTrap",
         tilt: "Culture",
@@ -214,6 +204,16 @@ pub const ROSTER: &[PlayerStrategy] = &[
         target: None,
         genes: &[],
         aliases: &["basic"],
+    },
+    PlayerStrategy {
+        id: "backbone",
+        handle: "BackboneSim",
+        tilt: "Science · Sim",
+        blurb: "Competitive sim opening: Commercial Hubs, internal trade, Feudalism builder wave, then Campuses.",
+        chassis: Chassis::Deployment,
+        target: Some(VictoryTarget::Science),
+        genes: crate::ai::BACKBONE_GENES,
+        aliases: &[],
     },
 ];
 
