@@ -567,10 +567,18 @@ fn main() {
                 "city_level_production": y.production - l.center.production - worked.1,
                 "forced_worked": game.observed_city_worked_tiles.contains_key(&cid),
                 "amenity_surplus": game.city_amenity_surplus(c),
+                "amenity_local": game.city_local_amenities(c),
+                "amenity_luxury": game.city_luxury_amenities(c),
+                "amenity_needed": game.city_amenities_needed(c),
                 "buildings": c.buildings.iter().map(|b| b.as_str().to_string()).collect::<Vec<_>>(),
                 "ledger": ledger_json(&game, cid)}));
         }
-        println!("{}", json!({"cities": cities, "loaded": loaded}));
+        let luxuries: Vec<Value> = game
+            .luxury_amenity_reaches(0)
+            .into_iter()
+            .map(|(name, reach)| json!([name.as_str(), reach]))
+            .collect();
+        println!("{}", json!({"cities": cities, "loaded": loaded, "luxuries": luxuries}));
         return;
     }
     // --food-bias X: the seat's citizen food bias (0 = engine default). The

@@ -2953,7 +2953,7 @@ impl Game {
         pct.faith += handicap.faith;
         // The one application. A sum below -100 (Unrest on top of a Dark
         // Age card) pays nothing rather than a negative yield.
-        let apply = |value: f64, percent: f64| value * (1.0 + percent / 100.0).max(0.0);
+        let apply = Self::apply_yield_percent;
         ys.production = apply(ys.production, pct.production);
         // A running district project converts a share of the city's
         // PRODUCTION RATE into its yield every turn — Firaxis
@@ -2993,6 +2993,17 @@ impl Game {
             }
         }
         ys
+    }
+
+    /// A city yield's one percentage step (read from the game binary, see
+    /// binary_rules.md P2.1): every percentage source is summed first, the
+    /// sum is held at -100 or above, and the bonus `base x sum / 100` is
+    /// truncated toward zero to 1/256 (the game's 24.8 fixed point) and
+    /// added to the flat base once. 5 at +8% is 5 + 102/256 = 5.3984375.
+    pub fn apply_yield_percent(base: f64, percent: f64) -> f64 {
+        let percent = percent.max(-100.0);
+        let bonus = (base * 256.0 * percent / 100.0 + 1e-9 * percent.signum()).trunc() / 256.0;
+        base + bonus
     }
 
     pub(super) fn forget_observed_palaces(&mut self, old: usize, new: usize) {

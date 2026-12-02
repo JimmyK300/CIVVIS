@@ -1,6 +1,8 @@
 use super::*;
 
-// The original ranked allocation is an independent oracle for the shortcut.
+// An independent oracle for the hand-out: luxuries largest reach first, each
+// to the first `reach` cities ranked by non-luxury Amenities + received -
+// population, higher first (binary_rules.md P2.5 and the owner's logs).
 fn ranked_allocations(game: &Game, pid: usize) -> BTreeMap<u32, i64> {
     let cities: Vec<&City> = game
         .cities
@@ -8,16 +10,11 @@ fn ranked_allocations(game: &Game, pid: usize) -> BTreeMap<u32, i64> {
         .filter(|city| city.owner == pid)
         .collect();
     let mut allocations: BTreeMap<u32, i64> = cities.iter().map(|city| (city.id, 0)).collect();
-    let mut surplus: BTreeMap<u32, i64> = cities
+    let mut key: BTreeMap<u32, i64> = cities
         .iter()
-        .map(|city| {
-            (
-                city.id,
-                game.city_local_amenities(city) - Game::city_amenities_required(city),
-            )
-        })
+        .map(|city| (city.id, game.city_local_amenities(city) - city.pop.max(0) as i64))
         .collect();
-    let mut supplied_luxuries = Vec::new();
+    let mut reaches = Vec::new();
     for luxury in game.empire_luxury_names(pid) {
         if game.congress_effect_active("luxury_policy", "B", &luxury) {
             continue;
@@ -27,24 +24,22 @@ fn ranked_allocations(game: &Game, pid: usize) -> BTreeMap<u32, i64> {
         } else {
             1_usize
         };
-        supplied_luxuries.extend(std::iter::repeat_n(luxury, copies));
-    }
-    for luxury in supplied_luxuries {
-        // Cinnamon and Cloves each provide six Amenities. The Aztec
-        // ability independently raises every ordinary Luxury to the same
-        // six-city reach.
-        let reach = if matches!(luxury.as_str(), "cinnamon" | "cloves")
+        let reach = if matches!(luxury.as_str(), "cinnamon" | "cloves" | "perfume")
             || game.has_ability(pid, "gifts_for_the_tlatoani")
         {
             6
         } else {
             4
         };
-        let mut neediest: Vec<u32> = cities.iter().map(|city| city.id).collect();
-        neediest.sort_by_key(|cid| (surplus[cid], *cid));
-        for cid in neediest.into_iter().take(reach) {
+        reaches.extend(std::iter::repeat_n(reach, copies));
+    }
+    reaches.sort_by(|a, b| b.cmp(a));
+    for reach in reaches {
+        let mut order: Vec<u32> = cities.iter().map(|city| city.id).collect();
+        order.sort_by_key(|cid| (-key[cid], *cid));
+        for cid in order.into_iter().take(reach) {
             *allocations.get_mut(&cid).unwrap() += 1;
-            *surplus.get_mut(&cid).unwrap() += 1;
+            *key.get_mut(&cid).unwrap() += 1;
         }
     }
     allocations

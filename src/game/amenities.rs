@@ -13,6 +13,20 @@
 use super::*;
 use crate::shared_sort::SharedSort;
 
+/// What the luxury hand-out subtracts from a city's non-luxury Amenities to
+/// rank it: population, as read from the game binary (binary_rules.md P2.5),
+/// or the Amenities the city needs, the engine's earlier key (which fits the
+/// owner's logs worse: g6 turns 31-58, 80 of 165 city rows against 87).
+#[derive(Clone, Copy)]
+pub(crate) enum LuxuryOrderKey {
+    #[allow(dead_code)]
+    Population,
+    #[allow(dead_code)]
+    Needed,
+}
+
+pub(crate) const LUXURY_ORDER_KEY: LuxuryOrderKey = LuxuryOrderKey::Population;
+
 impl Game {
     /// Montezuma: he approves of luxuries he already enjoys, and covets the
     /// ones he does not.
@@ -561,7 +575,7 @@ impl Game {
     /// Allocating luxuries is an empire-wide decision, but every caller wants
     /// one city's share of it. Deriving it per city was the single largest
     /// redundancy in the city layer.
-    pub(super) fn city_luxury_amenities(&self, city: &City) -> i64 {
+    pub fn city_luxury_amenities(&self, city: &City) -> i64 {
         let pid = city.owner;
         if let Some(memo) = self.query_memo.lux_alloc.borrow().as_ref() {
             if let Some(value) = memo.get(&pid) {
@@ -588,15 +602,14 @@ impl Game {
         amenities
     }
 
-    pub(in crate::game) fn luxury_amenity_allocations_uncached(
-        &self,
-        pid: usize,
-    ) -> BTreeMap<u32, i64> {
-        let cities: Vec<&City> = self
-            .cities
-            .values()
-            .filter(|city| city.owner == pid)
-            .collect();
+    /// Each luxury the empire hands out, with how many cities it reaches
+    /// (`Resources.Happiness`: 4, or 6 for Cinnamon, Cloves and Perfume in
+    /// base `Resources.xml`; the Aztec ability makes every luxury 6). One
+    /// entry per copy only where a World Congress policy uncaps copies;
+    /// otherwise a second copy adds nothing. Sorted by reach, largest first,
+    /// the order the game hands them out in (read from the game binary, see
+    /// binary_rules.md P2.5); equal reaches keep the resource order.
+    pub fn luxury_amenity_reaches(&self, pid: usize) -> Vec<(Name, usize)> {
         let mut reaches = Vec::new();
         for luxury in self.empire_luxury_names(pid) {
             if self.congress_effect_active("luxury_policy", "B", &luxury) {
@@ -607,18 +620,44 @@ impl Game {
             } else {
                 1_usize
             };
-            // Cinnamon and Cloves each provide six Amenities. The Aztec
-            // ability independently raises every ordinary Luxury to the same
-            // six-city reach.
-            let reach = if matches!(luxury.as_str(), "cinnamon" | "cloves")
+            let reach = if matches!(luxury.as_str(), "cinnamon" | "cloves" | "perfume")
                 || self.has_ability(pid, "gifts_for_the_tlatoani")
             {
                 6
             } else {
                 4
             };
-            reaches.extend(std::iter::repeat_n(reach, copies));
+            reaches.extend(std::iter::repeat_n((luxury, reach), copies));
         }
+        reaches.sort_by(|a, b| b.1.cmp(&a.1));
+        reaches
+    }
+
+    /// The luxury hand-out (read from the game binary, see binary_rules.md
+    /// P2.5): luxuries go out largest reach first; each gives +1 Amenity to
+    /// each of the first `reach` cities in the current order, and the cities
+    /// are re-sorted after every luxury. Cities are ranked by `non-luxury
+    /// Amenities + received - population`; ties keep the empire's city order.
+    /// The key's three terms are read from the binary; which end of the order
+    /// is served first is not. The owner's Online logs pick the HIGHER key
+    /// first (g6 turns 31-58: 87 of 165 city production rows against 84 for
+    /// lower-first; g4b turns 31-61: 19 of 163 against 17), which also fits
+    /// the earlier live observation (see `city_amenities`) that the host does
+    /// not hand luxuries to the neediest city first. Inferred from those fits.
+    pub(in crate::game) fn luxury_amenity_allocations_uncached(
+        &self,
+        pid: usize,
+    ) -> BTreeMap<u32, i64> {
+        let cities: Vec<&City> = self
+            .cities
+            .values()
+            .filter(|city| city.owner == pid)
+            .collect();
+        let reaches: Vec<usize> = self
+            .luxury_amenity_reaches(pid)
+            .into_iter()
+            .map(|(_, reach)| reach)
+            .collect();
         // If every luxury reaches every city (including no luxuries at all),
         // need cannot affect the answer. Avoid valuing the whole empire just
         // to discover that every city receives the same supply.
@@ -629,21 +668,22 @@ impl Game {
                 .collect();
         }
         let mut allocations: BTreeMap<u32, i64> = cities.iter().map(|city| (city.id, 0)).collect();
-        let mut surplus: BTreeMap<u32, i64> = cities
+        let mut key: BTreeMap<u32, i64> = cities
             .iter()
             .map(|city| {
-                (
-                    city.id,
-                    self.city_local_amenities(city) - self.city_amenities_needed(city),
-                )
+                let need = match LUXURY_ORDER_KEY {
+                    LuxuryOrderKey::Population => city.pop.max(0) as i64,
+                    LuxuryOrderKey::Needed => self.city_amenities_needed(city),
+                };
+                (city.id, self.city_local_amenities(city) - need)
             })
             .collect();
         let mut neediest: Vec<u32> = cities.iter().map(|city| city.id).collect();
         for reach in reaches {
-            neediest.sort_by_key_shared(|cid| (surplus[cid], *cid));
+            neediest.sort_by_key_shared(|cid| (-key[cid], *cid));
             for cid in neediest.iter().copied().take(reach) {
                 *allocations.get_mut(&cid).unwrap() += 1;
-                *surplus.get_mut(&cid).unwrap() += 1;
+                *key.get_mut(&cid).unwrap() += 1;
             }
         }
         allocations
