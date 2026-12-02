@@ -16,7 +16,7 @@ use crate::shared_sort::SharedSort;
 /// What the luxury hand-out subtracts from a city's non-luxury Amenities to
 /// rank it: population, as read from the game binary (binary_rules.md P2.5),
 /// or the Amenities the city needs, the engine's earlier key (which fits the
-/// owner's logs worse: g6 turns 31-58, 80 of 165 city rows against 87).
+/// owner's logs worse: g6 turns 31-58, 80 of 165 city rows against 84).
 #[derive(Clone, Copy)]
 pub(crate) enum LuxuryOrderKey {
     #[allow(dead_code)]
@@ -636,14 +636,13 @@ impl Game {
     /// The luxury hand-out (read from the game binary, see binary_rules.md
     /// P2.5): luxuries go out largest reach first; each gives +1 Amenity to
     /// each of the first `reach` cities in the current order, and the cities
-    /// are re-sorted after every luxury. Cities are ranked by `non-luxury
-    /// Amenities + received - population`; ties keep the empire's city order.
-    /// The key's three terms are read from the binary; which end of the order
-    /// is served first is not. The owner's Online logs pick the HIGHER key
-    /// first (g6 turns 31-58: 87 of 165 city production rows against 84 for
-    /// lower-first; g4b turns 31-61: 19 of 163 against 17), which also fits
-    /// the earlier live observation (see `city_amenities`) that the host does
-    /// not hand luxuries to the neediest city first. Inferred from those fits.
+    /// are re-sorted after every luxury. Cities are ranked neediest first by
+    /// `non-luxury Amenities + received - population`; ties keep the
+    /// empire's city order. The key's three terms are read from the binary;
+    /// that the lowest key is served first is the report's inference. The
+    /// owner's logs do not separate the two directions: on the g6 and g4b
+    /// city rows where they predict different bands, lowest-first matches 15
+    /// at the log's print precision and highest-first 14.
     pub(in crate::game) fn luxury_amenity_allocations_uncached(
         &self,
         pid: usize,
@@ -680,7 +679,7 @@ impl Game {
             .collect();
         let mut neediest: Vec<u32> = cities.iter().map(|city| city.id).collect();
         for reach in reaches {
-            neediest.sort_by_key_shared(|cid| (-key[cid], *cid));
+            neediest.sort_by_key_shared(|cid| (key[cid], *cid));
             for cid in neediest.iter().copied().take(reach) {
                 *allocations.get_mut(&cid).unwrap() += 1;
                 *key.get_mut(&cid).unwrap() += 1;

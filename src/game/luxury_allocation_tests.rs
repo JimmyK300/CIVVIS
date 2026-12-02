@@ -2,7 +2,7 @@ use super::*;
 
 // An independent oracle for the hand-out: luxuries largest reach first, each
 // to the first `reach` cities ranked by non-luxury Amenities + received -
-// population, higher first (binary_rules.md P2.5 and the owner's logs).
+// population, lowest first (binary_rules.md P2.5).
 fn ranked_allocations(game: &Game, pid: usize) -> BTreeMap<u32, i64> {
     let cities: Vec<&City> = game
         .cities
@@ -36,7 +36,7 @@ fn ranked_allocations(game: &Game, pid: usize) -> BTreeMap<u32, i64> {
     reaches.sort_by(|a, b| b.cmp(a));
     for reach in reaches {
         let mut order: Vec<u32> = cities.iter().map(|city| city.id).collect();
-        order.sort_by_key(|cid| (-key[cid], *cid));
+        order.sort_by_key(|cid| (key[cid], *cid));
         for cid in order.into_iter().take(reach) {
             *allocations.get_mut(&cid).unwrap() += 1;
             *key.get_mut(&cid).unwrap() += 1;

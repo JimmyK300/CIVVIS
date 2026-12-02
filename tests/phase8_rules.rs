@@ -53,11 +53,11 @@ fn the_percentage_bucket_is_applied_once_and_truncated_to_a_256th() {
 
 /// Rule 1b: luxuries are handed out largest reach first, each to `reach`
 /// cities ranked by non-luxury Amenities + received - population, the
-/// higher key first (key read from the binary; the direction is the one the
-/// owner's g6 and g4b logs fit, 87 / 165 and 19 / 163 city rows against 84
-/// and 17). A second copy adds nothing.
+/// lowest key first (key read from the binary, direction the report's
+/// inference; the owner's logs do not separate the directions). A second
+/// copy adds nothing.
 #[test]
-fn luxuries_go_to_the_highest_ranked_cities_by_amenities_less_population() {
+fn luxuries_go_to_the_neediest_cities_by_amenities_less_population() {
     let mut g = game();
     let spots = sites(&g, 5);
     let ids: Vec<u32> = spots.iter().map(|p| g.place_city(0, *p, None)).collect();
@@ -76,16 +76,16 @@ fn luxuries_go_to_the_highest_ranked_cities_by_amenities_less_population() {
     assert_eq!(g.luxury_amenity_reaches(0), vec![(Name::new("silk"), 4)]);
     let local: Vec<i64> = ids.iter().map(|c| g.city_local_amenities(&g.cities[c])).collect();
     let got: Vec<i64> = ids.iter().map(|c| g.city_luxury_amenities(&g.cities[c])).collect();
-    // Keys local - pop; the four highest get the luxury, the lowest does not.
+    // Keys local - pop; the four lowest get the luxury, the highest does not.
     let mut ranked: Vec<(i64, usize)> =
-        local.iter().zip([1i64, 1, 3, 5, 7]).enumerate().map(|(i, (l, p))| (-(l - p), i)).collect();
+        local.iter().zip([1i64, 1, 3, 5, 7]).enumerate().map(|(i, (l, p))| (l - p, i)).collect();
     ranked.sort();
     let mut expected = vec![0; 5];
     for (_, i) in ranked.iter().take(4) {
         expected[*i] = 1;
     }
     assert_eq!(got, expected, "local Amenities {local:?}");
-    assert_eq!(got[4], 0, "the population-7 city is ranked last and gets none");
+    assert_eq!(got[4], 1, "the population-7 city is the neediest");
 }
 
 fn one_city() -> (Game, u32) {

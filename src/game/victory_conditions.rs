@@ -3414,8 +3414,8 @@ fn gathering_storm_amenities_require_connected_luxuries_and_ration_them() {
     surpluses.sort();
     assert_eq!(
         surpluses,
-        vec![-1, -1, 0, 0, 0, 2],
-        "one luxury serves four cities, the best-supplied first (binary_rules.md P2.5 and the          owner's logs): the capital with the Palace's two, then three others"
+        vec![-1, 0, 0, 0, 0, 1],
+        "one luxury serves the four neediest cities; the Palace serves the capital with two"
     );
 
     let duplicate_pos = g.cities[&capital]

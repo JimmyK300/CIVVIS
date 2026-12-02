@@ -531,8 +531,26 @@ fn main() {
                 continue;
             };
             match game.load_saved_governor(0, &g.governor, cid, &g.promotions, g.established) {
-                Ok(unknown) => loaded.push(json!({"governor": g.governor, "city": g.city, "ok": true,
-                    "established": g.established, "promotions_not_in_rules": unknown})),
+                Ok(unknown) => {
+                    // The script's envoy count for this city-state already
+                    // holds Amani's Messenger envoys, which the engine adds
+                    // again for an established Amani: take them out once.
+                    let minor = game.cities[&cid].owner;
+                    if g.governor == "amani" && g.established && minor != 0 {
+                        let mut extra = game.rules.governors["amani"]
+                            .effects
+                            .get("city_state_envoys")
+                            .copied()
+                            .unwrap_or(0.0) as i64;
+                        for entry in game.players[0].envoys.iter_mut().filter(|e| e.0 == minor) {
+                            let take = extra.min(entry.1);
+                            entry.1 -= take;
+                            extra -= take;
+                        }
+                    }
+                    loaded.push(json!({"governor": g.governor, "city": g.city, "ok": true,
+                        "established": g.established, "promotions_not_in_rules": unknown}))
+                }
                 Err(why) => loaded.push(json!({"governor": g.governor, "city": g.city, "error": why})),
             }
         }
