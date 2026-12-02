@@ -47,6 +47,13 @@ class EnvConfig:
     randomize_civs: bool = False
     max_actions_per_turn: int = 256
     include_action_features: bool = True
+    # Victory condition toggles (defaults match VictoryConditions::default())
+    victory_science: bool = True
+    victory_culture: bool = True
+    victory_religious: bool = True
+    victory_diplomatic: bool = True
+    victory_domination: bool = True
+    victory_score: bool = True
     # Phase 2 Tactical Arena & Era setup knobs
     start_era: int = 0
     tactics_cities: Optional[int] = None
@@ -138,6 +145,12 @@ class EnvConfig:
             tactics_heal=self.tactics_heal,
             tactics_era=self.tactics_era,
             tactics_unique_units=self.tactics_unique_units,
+            victory_science=self.victory_science,
+            victory_culture=self.victory_culture,
+            victory_religious=self.victory_religious,
+            victory_diplomatic=self.victory_diplomatic,
+            victory_domination=self.victory_domination,
+            victory_score=self.victory_score,
         )
 
     def make_env(self, seed: int = 0) -> CivvisEnv:

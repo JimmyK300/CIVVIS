@@ -299,6 +299,63 @@ def test_activate_mods_bbg_in_subprocess():
     assert "OK" in res.stdout
 
 
+def test_v3_victory_toggles_and_no_barbarians():
+    cfg = EnvConfig(
+        players=2,
+        width=44,
+        height=26,
+        city_states=2,
+        barbarians=False,
+        speed="online",
+        turn_structure="simultaneous",
+        difficulty="prince",
+        opponent_ai="stock",
+        rl_seat=0,
+        max_turns=8,
+        victory_science=True,
+        victory_culture=True,
+        victory_religious=False,
+        victory_diplomatic=False,
+        victory_domination=False,
+        victory_score=True,
+    )
+    env = cfg.make_env(seed=77)
+    obs = env.observe()
+    assert obs["planes"].shape == (33, 26, 44)
+    raw = json.loads(env.save_json_string())
+    vc = raw.get("victory_conditions") or raw.get("game", {}).get("victory_conditions")
+    assert vc is not None
+    assert vc["science"] is True
+    assert vc["culture"] is True
+    assert vc["score"] is True
+    assert vc["religious"] is False
+    assert vc["diplomatic"] is False
+    assert vc["domination"] is False
+
+    matches = run_builtin_matches(
+        seeds=[77, 78],
+        rl_seat_ai="backbone",
+        opponent_ai="stock",
+        num_workers=2,
+        players=2,
+        width=44,
+        height=26,
+        city_states=2,
+        barbarians=False,
+        turn_structure="simultaneous",
+        max_turns=10,
+        victory_science=True,
+        victory_culture=True,
+        victory_religious=False,
+        victory_diplomatic=False,
+        victory_domination=False,
+        victory_score=True,
+    )
+    assert len(matches) == 2
+    assert all(m["turns"] >= 10 for m in matches)
+
+
+
 def test_run_builtin_matches_deterministic():
     r1 = run_builtin_matches(
         seeds=[11, 12],

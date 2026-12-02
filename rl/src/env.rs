@@ -20,7 +20,7 @@ use civvis::action_space::{
 };
 use civvis::ai::{Ai, BasicAi};
 use civvis::elo::builtin_send_ai;
-use civvis::game::{Action, Game, GameOptions, Item, UnitDelta};
+use civvis::game::{Action, Game, GameOptions, Item, UnitDelta, VictoryConditions};
 use civvis::hex;
 use civvis::obs::visibility;
 use civvis::obs_tensor::{obs_tensor, PLANES as BASE_PLANES};
@@ -116,6 +116,13 @@ pub struct EnvConfig {
     pub randomize_civs: bool,
     pub max_actions_per_turn: usize,
     pub include_action_features: bool,
+    // Victory condition toggles (default: all true, matching VictoryConditions::default())
+    pub victory_science: bool,
+    pub victory_culture: bool,
+    pub victory_religious: bool,
+    pub victory_diplomatic: bool,
+    pub victory_domination: bool,
+    pub victory_score: bool,
     // Phase 2 Tactical Arena & Era setup knobs
     pub start_era: usize,
     pub tactics_cities: Option<u8>,
@@ -149,6 +156,12 @@ impl Default for EnvConfig {
             randomize_civs: false,
             max_actions_per_turn: 256,
             include_action_features: true,
+            victory_science: true,
+            victory_culture: true,
+            victory_religious: true,
+            victory_diplomatic: true,
+            victory_domination: true,
+            victory_score: true,
             start_era: 0,
             tactics_cities: None,
             tactics_production: None,
@@ -267,6 +280,14 @@ pub fn build_game_options(cfg: &EnvConfig, seed: u64) -> Result<GameOptions, Str
 
     let mut opts = GameOptions::new(cfg.players, width, height, seed, max_turns, city_states);
     opts.barbarians = cfg.barbarians;
+    opts.victory_conditions = VictoryConditions {
+        science: cfg.victory_science,
+        culture: cfg.victory_culture,
+        religious: cfg.victory_religious,
+        diplomatic: cfg.victory_diplomatic,
+        domination: cfg.victory_domination,
+        score: cfg.victory_score,
+    };
     opts.map_script = map_script;
     opts.map_topology = map_topology;
     opts.speed = speed_id.to_string();

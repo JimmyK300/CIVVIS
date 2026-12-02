@@ -240,6 +240,12 @@ fn parse_env_config(
     tactics_heal: Option<bool>,
     tactics_era: Option<String>,
     tactics_unique_units: Option<bool>,
+    victory_science: bool,
+    victory_culture: bool,
+    victory_religious: bool,
+    victory_diplomatic: bool,
+    victory_domination: bool,
+    victory_score: bool,
 ) -> EnvConfig {
     EnvConfig {
         players,
@@ -259,6 +265,12 @@ fn parse_env_config(
         randomize_civs,
         max_actions_per_turn,
         include_action_features,
+        victory_science,
+        victory_culture,
+        victory_religious,
+        victory_diplomatic,
+        victory_domination,
+        victory_score,
         start_era,
         tactics_cities,
         tactics_production,
@@ -324,6 +336,12 @@ impl PyCivvisEnv {
         tactics_heal=None,
         tactics_era=None,
         tactics_unique_units=None,
+        victory_science=true,
+        victory_culture=true,
+        victory_religious=true,
+        victory_diplomatic=true,
+        victory_domination=true,
+        victory_score=true,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -356,6 +374,12 @@ impl PyCivvisEnv {
         tactics_heal: Option<bool>,
         tactics_era: Option<String>,
         tactics_unique_units: Option<bool>,
+        victory_science: bool,
+        victory_culture: bool,
+        victory_religious: bool,
+        victory_diplomatic: bool,
+        victory_domination: bool,
+        victory_score: bool,
     ) -> PyResult<Self> {
         let cfg = parse_env_config(
             players,
@@ -385,6 +409,12 @@ impl PyCivvisEnv {
             tactics_heal,
             tactics_era,
             tactics_unique_units,
+            victory_science,
+            victory_culture,
+            victory_religious,
+            victory_diplomatic,
+            victory_domination,
+            victory_score,
         );
         let cfg_clone = cfg.clone();
         let vec = py
@@ -523,6 +553,12 @@ impl PyCivvisVecEnv {
         tactics_heal=None,
         tactics_era=None,
         tactics_unique_units=None,
+        victory_science=true,
+        victory_culture=true,
+        victory_religious=true,
+        victory_diplomatic=true,
+        victory_domination=true,
+        victory_score=true,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -556,6 +592,12 @@ impl PyCivvisVecEnv {
         tactics_heal: Option<bool>,
         tactics_era: Option<String>,
         tactics_unique_units: Option<bool>,
+        victory_science: bool,
+        victory_culture: bool,
+        victory_religious: bool,
+        victory_diplomatic: bool,
+        victory_domination: bool,
+        victory_score: bool,
     ) -> PyResult<Self> {
         let cfg = parse_env_config(
             players,
@@ -585,6 +627,12 @@ impl PyCivvisVecEnv {
             tactics_heal,
             tactics_era,
             tactics_unique_units,
+            victory_science,
+            victory_culture,
+            victory_religious,
+            victory_diplomatic,
+            victory_domination,
+            victory_score,
         );
         let init_seeds = match seeds {
             Some(s) => s,
@@ -754,6 +802,12 @@ fn active_mods() -> Vec<String> {
     tactics_heal=None,
     tactics_era=None,
     tactics_unique_units=None,
+    victory_science=true,
+    victory_culture=true,
+    victory_religious=true,
+    victory_diplomatic=true,
+    victory_domination=true,
+    victory_score=true,
 ))]
 #[allow(clippy::too_many_arguments)]
 fn run_builtin_matches<'py>(
@@ -786,6 +840,12 @@ fn run_builtin_matches<'py>(
     tactics_heal: Option<bool>,
     tactics_era: Option<String>,
     tactics_unique_units: Option<bool>,
+    victory_science: bool,
+    victory_culture: bool,
+    victory_religious: bool,
+    victory_diplomatic: bool,
+    victory_domination: bool,
+    victory_score: bool,
 ) -> PyResult<Bound<'py, PyList>> {
     let cfg = parse_env_config(
         players,
@@ -815,6 +875,12 @@ fn run_builtin_matches<'py>(
         tactics_heal,
         tactics_era,
         tactics_unique_units,
+        victory_science,
+        victory_culture,
+        victory_religious,
+        victory_diplomatic,
+        victory_domination,
+        victory_score,
     );
     let results = py
         .allow_threads(move || run_builtin_matches_core(cfg, seeds, rl_seat_ai, num_workers))
@@ -861,6 +927,12 @@ fn run_builtin_matches<'py>(
     tactics_heal=None,
     tactics_era=None,
     tactics_unique_units=None,
+    victory_science=true,
+    victory_culture=true,
+    victory_religious=true,
+    victory_diplomatic=true,
+    victory_domination=true,
+    victory_score=true,
 ))]
 #[allow(clippy::too_many_arguments)]
 fn record_expert_episodes<'py>(
@@ -895,6 +967,12 @@ fn record_expert_episodes<'py>(
     tactics_heal: Option<bool>,
     tactics_era: Option<String>,
     tactics_unique_units: Option<bool>,
+    victory_science: bool,
+    victory_culture: bool,
+    victory_religious: bool,
+    victory_diplomatic: bool,
+    victory_domination: bool,
+    victory_score: bool,
 ) -> PyResult<Bound<'py, PyList>> {
     let cfg = parse_env_config(
         players,
@@ -924,6 +1002,12 @@ fn record_expert_episodes<'py>(
         tactics_heal,
         tactics_era,
         tactics_unique_units,
+        victory_science,
+        victory_culture,
+        victory_religious,
+        victory_diplomatic,
+        victory_domination,
+        victory_score,
     );
     let episodes = py
         .allow_threads(move || {
@@ -975,6 +1059,12 @@ impl PyExpertRecorderPool {
         tactics_heal=None,
         tactics_era=None,
         tactics_unique_units=None,
+        victory_science=true,
+        victory_culture=true,
+        victory_religious=true,
+        victory_diplomatic=true,
+        victory_domination=true,
+        victory_score=true,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -1005,6 +1095,12 @@ impl PyExpertRecorderPool {
         tactics_heal: Option<bool>,
         tactics_era: Option<String>,
         tactics_unique_units: Option<bool>,
+        victory_science: bool,
+        victory_culture: bool,
+        victory_religious: bool,
+        victory_diplomatic: bool,
+        victory_domination: bool,
+        victory_score: bool,
     ) -> PyResult<Self> {
         let mut configs = Vec::with_capacity(seats.len());
         for rl_seat in seats {
@@ -1036,6 +1132,12 @@ impl PyExpertRecorderPool {
                 tactics_heal,
                 tactics_era.clone(),
                 tactics_unique_units,
+                victory_science,
+                victory_culture,
+                victory_religious,
+                victory_diplomatic,
+                victory_domination,
+                victory_score,
             ));
         }
         let pool = py

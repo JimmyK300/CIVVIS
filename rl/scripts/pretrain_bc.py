@@ -318,6 +318,11 @@ def _run_validation(
     eval_batch_envs: int,
     eval_seed: int,
     heartbeat_cb=None,
+    width: Optional[int] = None,
+    height: Optional[int] = None,
+    players: int = 2,
+    barbarians: bool = True,
+    victory_kwargs: Optional[Dict[str, bool]] = None,
 ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     """Run seeded validation on `val_seeds` (default 1001..1032 x 2 seats = 64 games),
     both sampled (`STO + Guard`) and greedy (`DET + Guard`)."""
@@ -336,6 +341,11 @@ def _run_validation(
         batch_envs=eval_batch_envs,
         eval_seed=eval_seed,
         heartbeat_cb=heartbeat_cb,
+        width=width,
+        height=height,
+        players=players,
+        barbarians=barbarians,
+        victory_kwargs=victory_kwargs,
     )
     gc.collect()
     ev_det = _eval_neural(
@@ -353,6 +363,11 @@ def _run_validation(
         batch_envs=eval_batch_envs,
         eval_seed=eval_seed,
         heartbeat_cb=heartbeat_cb,
+        width=width,
+        height=height,
+        players=players,
+        barbarians=barbarians,
+        victory_kwargs=victory_kwargs,
     )
     gc.collect()
     return ev_sto, ev_det
@@ -364,8 +379,13 @@ def main():
     parser.add_argument("--opponent", type=str, default="stock")
     parser.add_argument("--horizon-turns", type=int, default=100)
     parser.add_argument("--turn-structure", type=str, default="simultaneous")
+    parser.add_argument("--players", type=int, default=2, help="Number of major civilizations (default 2)")
     parser.add_argument("--city-states", type=int, default=2)
+    parser.add_argument("--width", type=int, default=None, help="Optional explicit map width (default: Duel 44)")
+    parser.add_argument("--height", type=int, default=None, help="Optional explicit map height (default: Duel 26)")
     parser.add_argument("--no-barbarians", action="store_true")
+    parser.add_argument("--sim-victories-only", action="store_true", help="Enable science+culture+score only (religious/diplomatic/domination off)")
+    parser.add_argument("--suite-note", type=str, default="", help="Optional suite banner logged at start (e.g. v3 new-suite notice)")
     parser.add_argument("--wave-episodes", type=int, default=2, help="Fresh episodes per streaming wave (2 = 1 seat-0 + 1 seat-1, low peak commit)")
     parser.add_argument("--num-workers", type=int, default=2, help="Persistent Rust recorder workers (alternating seats 0 & 1)")
     parser.add_argument("--max-samples-per-ep", type=int, default=4096)
@@ -447,6 +467,20 @@ def _run_streaming_bc(args: argparse.Namespace, log) -> None:
     use_amp = (not args.no_amp) and (device.type == "cuda")
     dev_name = torch.cuda.get_device_name(0) if device.type == "cuda" else "CPU"
     barbarians = not args.no_barbarians
+    victory_kwargs = (
+        dict(
+            victory_science=True,
+            victory_culture=True,
+            victory_religious=False,
+            victory_diplomatic=False,
+            victory_domination=False,
+            victory_score=True,
+        )
+        if args.sim_victories_only
+        else {}
+    )
+    map_desc = f"{args.width}x{args.height}" if (args.width and args.height) else "duel(44x26)"
+    vic_desc = "sci+cul+score" if args.sim_victories_only else "all"
 
     next_seed = args.start_seed
     total_episodes = 0
@@ -576,11 +610,18 @@ def _run_streaming_bc(args: argparse.Namespace, log) -> None:
     log(
         f"Streaming Zero-Reuse BC | pid={os.getpid()} | device={device} ({dev_name}) | amp={'fp16' if use_amp else 'fp32'} | "
         f"params={n_params:,} (C={model.map_channels}, D={model.d_model}, H={model.nhead}, L={model.transformer_layers}, K={model.num_loops}) | "
-        f"teacher={args.expert} | horizon={args.horizon_turns}t | barbs={barbarians} | "
-        f"wave={args.wave_episodes}eps | bs={args.batch_size} | budget={args.max_wall_minutes:.1f}m | "
+        f"teacher={args.expert} | horizon={args.horizon_turns}t | map={map_desc} cs={args.city_states} barbs={barbarians} vic={vic_desc} | "
+        f"wave={args.wave_episodes}eps workers={args.num_workers} | bs={args.batch_size} | budget={args.max_wall_minutes:.1f}m | "
         f"ckpt_every={args.checkpoint_every_minutes:.1f}m | eval_every={args.eval_every_minutes:.1f}m | "
         f"select_by={metric_key} | rss={get_rss_mb():.0f}MB"
     )
+    if args.suite_note:
+        log(f"  [SUITE NOTICE] {args.suite_note}")
+    elif args.sim_victories_only or (not barbarians) or (args.width is not None):
+        log(
+            "  [SUITE NOTICE] New v3 suite (seeds 1001..1032 val / 2001..2100 test on v3 map/barbarians/victory settings) — "
+            "compare ONLY against the v3 teacher ceiling, not v2 numbers."
+        )
 
     def _build_ckpt(
         elapsed_train_s: float,
@@ -666,11 +707,13 @@ def _run_streaming_bc(args: argparse.Namespace, log) -> None:
 
     # Persistent multi-worker Rust recorder pool (zero thread creation per wave!)
     n_rec_workers = max(2, args.num_workers)
-    rec_seats = [i % 2 for i in range(n_rec_workers)]
+    rec_seats = [i % args.players for i in range(n_rec_workers)]
     recorder_pool = ExpertRecorderPool(
         seats=rec_seats,
         opponent_ai=args.opponent,
-        players=2,
+        players=args.players,
+        width=args.width,
+        height=args.height,
         city_states=args.city_states,
         barbarians=barbarians,
         speed="online",
@@ -678,6 +721,7 @@ def _run_streaming_bc(args: argparse.Namespace, log) -> None:
         difficulty="prince",
         max_turns=args.horizon_turns,
         max_actions_per_turn=96,
+        **victory_kwargs,
     )
     pool = ThreadPoolExecutor(max_workers=1)
 
@@ -860,6 +904,11 @@ def _run_streaming_bc(args: argparse.Namespace, log) -> None:
                     eval_batch_envs=args.eval_batch_envs,
                     eval_seed=777,
                     heartbeat_cb=lambda ph: touch_heartbeat(ph),
+                    width=args.width,
+                    height=args.height,
+                    players=args.players,
+                    barbarians=barbarians,
+                    victory_kwargs=victory_kwargs,
                 )
                 rss, priv = get_mem_mb()
                 val_entry = {

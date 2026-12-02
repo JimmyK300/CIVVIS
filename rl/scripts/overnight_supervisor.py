@@ -399,9 +399,17 @@ class Supervisor:
 
 def main():
     parser = argparse.ArgumentParser(description="External supervisor for overnight streaming BC")
-    parser.add_argument("--mode", choices=["overnight", "rehearsal", "stall-test"], default="overnight")
+    parser.add_argument("--mode", choices=["overnight", "rehearsal", "stall-test", "v3", "v3-rehearsal"], default="overnight")
     parser.add_argument("--teacher", type=str, default="moonshot")
     parser.add_argument("--run-tag", type=str, default="", help="Optional tag inserted in checkpoint/result prefixes, e.g. 'v2'")
+    parser.add_argument("--width", type=int, default=None, help="Optional map width for v3 modes")
+    parser.add_argument("--height", type=int, default=None, help="Optional map height for v3 modes")
+    parser.add_argument("--players", type=int, default=2, help="Number of major civilizations for v3 modes")
+    parser.add_argument("--city-states", type=int, default=2, help="City-states count for v3 modes")
+    parser.add_argument("--wave-episodes", type=int, default=2, help="Wave episodes for v3 BC")
+    parser.add_argument("--num-workers", type=int, default=2, help="Recorder workers for v3 BC")
+    parser.add_argument("--v3-minutes", type=float, default=240.0, help="Training budget in minutes for --mode v3")
+    parser.add_argument("--v3-prefix", type=str, default="bc_backbone_v3", help="Checkpoint prefix for --mode v3")
     parser.add_argument("--arm1-minutes", type=float, default=240.0)
     parser.add_argument("--skip-arm1", action="store_true", help="Skip Stage 1 (Arm 1 training) and begin directly at Eval1 using existing Arm 1 checkpoint")
     parser.add_argument("--skip-eval1", action="store_true", help="Skip Stage 2 (Eval1 on Arm 1) so existing eval1 results are not re-run or overwritten")
@@ -558,6 +566,86 @@ def main():
                 hard_wall_minutes=5.0,
             )
             sup.log("=== FULL REHEARSAL COMPLETE ===")
+            return
+
+        if args.mode in ("v3", "v3-rehearsal"):
+            is_reh = args.mode == "v3-rehearsal"
+            prefix = "rehearsal_v3_backbone" if is_reh else args.v3_prefix
+            train_min = 3.0 if is_reh else args.v3_minutes
+            hard_wall = 4.0 if is_reh else (train_min + 15.0)
+            map_args: List[str] = []
+            if args.width is not None:
+                map_args.extend(["--width", str(args.width)])
+            if args.height is not None:
+                map_args.extend(["--height", str(args.height)])
+            suite_note = (
+                f"v3 {args.teacher} suite ({args.players}p, map={args.width or 44}x{args.height or 26}, cs={args.city_states}, "
+                f"barbs=False, vic=sci+cul+score, 100t, multi-origin trade routes) — compare ONLY with v3 teacher ceiling, not v2."
+            )
+            if is_reh:
+                for suf in ("_last.pt", "_best.pt"):
+                    p = RL_DIR / "checkpoints" / f"{prefix}{suf}"
+                    if p.is_file():
+                        p.unlink()
+            sup.log(f"v3 Launch | mode={args.mode} | teacher={args.teacher} | prefix={prefix} | {suite_note}")
+            sup.run_training_stage(
+                name=f"{'V3_REHEARSAL' if is_reh else 'V3_BC'}_{args.teacher}",
+                base_args=[
+                    "--expert", args.teacher,
+                    "--horizon-turns", "100",
+                    "--players", str(args.players),
+                    "--city-states", str(args.city_states),
+                    "--no-barbarians",
+                    "--sim-victories-only",
+                    *map_args,
+                    "--suite-note", suite_note,
+                    "--wave-episodes", str(args.wave_episodes),
+                    "--num-workers", str(args.num_workers),
+                    "--batch-size", "128",
+                    "--lr", "1e-3",
+                    "--lr-min", "1e-4",
+                    "--lr-schedule-minutes", str(train_min),
+                    "--checkpoint-every-minutes", "1.5" if is_reh else "10",
+                    "--eval-every-minutes", "2.0" if is_reh else "30",
+                    "--val-num-seeds", "4" if is_reh else "32",
+                    "--eval-batch-envs", "4" if is_reh else "16",
+                    "--max-priv-mb", "13000",
+                    "--start-seed", "600000" if is_reh else "700000",
+                    "--checkpoint-prefix", prefix,
+                    "--output", str(RL_DIR / "results" / f"{prefix}.json"),
+                ],
+                last_ckpt=RL_DIR / "checkpoints" / f"{prefix}_last.pt",
+                hard_wall_minutes=hard_wall,
+                wave_episodes=args.wave_episodes,
+                max_restarts=2 if is_reh else 30,
+            )
+            eval_out = RL_DIR / "results" / (
+                "rehearsal_v3_backbone_eval8g.json" if is_reh else f"eval_{prefix}_locked200.json"
+            )
+            eval_args = [
+                "--suite", "test",
+                "--horizon-turns", "100",
+                "--players", str(args.players),
+                "--city-states", str(args.city_states),
+                "--no-barbarians",
+                "--sim-victories-only",
+                *map_args,
+                "--suite-note", suite_note,
+                "--batch-envs", "4" if is_reh else "16",
+                "--modes", "sto_guard,det_guard" if is_reh else "sto_guard,det_guard,sto_raw",
+                "--skip-controls",
+                "--output", str(eval_out),
+            ]
+            if is_reh:
+                eval_args.extend(["--num-seeds", "4"])
+            sup.run_eval_stage(
+                name=f"{'V3_REHEARSAL_EVAL_8G' if is_reh else 'V3_LOCKED_200G'}_{args.teacher}",
+                best_ckpt=RL_DIR / "checkpoints" / f"{prefix}_best.pt",
+                fallback_ckpt=RL_DIR / "checkpoints" / f"{prefix}_last.pt",
+                eval_args=eval_args,
+                hard_wall_minutes=8.0 if is_reh else 60.0,
+            )
+            sup.log(f"=== {'V3 REHEARSAL' if is_reh else 'V3 PIPELINE'} COMPLETE ===")
             return
 
         # Real overnight run (teacher = moonshot, fresh v2 start with --run-tag v2)

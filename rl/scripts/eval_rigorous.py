@@ -98,17 +98,26 @@ def _eval_scripted(
     use_cycle_guard: bool,
     batch_envs: int,
     eval_seed: int,
+    width: Optional[int] = None,
+    height: Optional[int] = None,
+    players: int = 2,
+    barbarians: bool = True,
+    victory_kwargs: Optional[Dict[str, bool]] = None,
 ) -> Dict[str, Any]:
     t0 = time.perf_counter()
     records: List[Dict[str, Any]] = []
     kind_counts: Counter[str] = Counter()
     turns_total = 0
     turns_capped = 0
+    vkw = victory_kwargs or {}
 
     for rl_seat in (0, 1):
         cfg = EnvConfig(
-            players=2,
+            players=players,
+            width=width,
+            height=height,
             city_states=city_states,
+            barbarians=barbarians,
             speed="online",
             turn_structure=turn_structure,
             difficulty="prince",
@@ -117,6 +126,7 @@ def _eval_scripted(
             max_turns=horizon_turns,
             max_actions_per_turn=max_actions_per_turn,
             include_action_features=False,
+            **vkw,
         )
         pool_k = min(batch_envs, len(seeds))
         vec = None
@@ -237,6 +247,11 @@ def _eval_neural(
     eval_seed: int,
     heartbeat_cb=None,
     carry_hidden: bool = True,
+    width: Optional[int] = None,
+    height: Optional[int] = None,
+    players: int = 2,
+    barbarians: bool = True,
+    victory_kwargs: Optional[Dict[str, bool]] = None,
 ) -> Dict[str, Any]:
     t0 = time.perf_counter()
     model.eval()
@@ -245,11 +260,15 @@ def _eval_neural(
     kind_counts: Counter[str] = Counter()
     turns_total = 0
     turns_capped = 0
+    vkw = victory_kwargs or {}
 
     for rl_seat in (0, 1):
         cfg = EnvConfig(
-            players=2,
+            players=players,
+            width=width,
+            height=height,
             city_states=city_states,
+            barbarians=barbarians,
             speed="online",
             turn_structure=turn_structure,
             difficulty="prince",
@@ -258,6 +277,7 @@ def _eval_neural(
             max_turns=horizon_turns,
             max_actions_per_turn=max_actions_per_turn,
             include_action_features=True,
+            **vkw,
         )
         pool_k = min(batch_envs, len(seeds))
         vec = None
@@ -545,7 +565,13 @@ def main():
     parser.add_argument("--opponent", type=str, default="stock")
     parser.add_argument("--horizon-turns", type=int, default=50)
     parser.add_argument("--turn-structure", type=str, default="simultaneous")
+    parser.add_argument("--players", type=int, default=2, help="Number of major civilizations (default 2)")
     parser.add_argument("--city-states", type=int, default=2)
+    parser.add_argument("--width", type=int, default=None, help="Optional explicit map width (default: Duel 44)")
+    parser.add_argument("--height", type=int, default=None, help="Optional explicit map height (default: Duel 26)")
+    parser.add_argument("--no-barbarians", action="store_true", help="Disable barbarians")
+    parser.add_argument("--sim-victories-only", action="store_true", help="Enable science+culture+score only (religious/diplomatic/domination off)")
+    parser.add_argument("--suite-note", type=str, default="", help="Optional suite banner logged at start (e.g. v3 new-suite notice)")
     parser.add_argument("--max-actions-per-turn", type=int, default=48)
     parser.add_argument("--batch-envs", type=int, default=20)
     parser.add_argument("--eval-seed", type=int, default=777)
@@ -611,11 +637,35 @@ def _run_eval_main(args: argparse.Namespace, log, touch_hb) -> None:
     if args.num_seeds is not None:
         seeds = seeds[: args.num_seeds]
 
+    barbarians = not args.no_barbarians
+    victory_kwargs = (
+        dict(
+            victory_science=True,
+            victory_culture=True,
+            victory_religious=False,
+            victory_diplomatic=False,
+            victory_domination=False,
+            victory_score=True,
+        )
+        if args.sim_victories_only
+        else {}
+    )
+    map_desc = f"{args.width}x{args.height}" if (args.width and args.height) else "duel(44x26)"
+    vic_desc = "sci+cul+score" if args.sim_victories_only else "all"
+
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     log(
         f"Rigorous Eval | suite={args.suite} ({len(seeds)*2} games = {len(seeds)} seeds x 2 seats) | "
-        f"vs {args.opponent} | {args.horizon_turns}t {args.turn_structure} | eval_seed={args.eval_seed} | device={device}"
+        f"vs {args.opponent} ({args.players}p) | {args.horizon_turns}t {args.turn_structure} | map={map_desc} cs={args.city_states} "
+        f"barbs={barbarians} vic={vic_desc} | eval_seed={args.eval_seed} | device={device}"
     )
+    if args.suite_note:
+        log(f"  [SUITE NOTICE] {args.suite_note}")
+    elif args.sim_victories_only or (not barbarians) or (args.width is not None):
+        log(
+            "  [SUITE NOTICE] New v3 evaluation suite (different map/barbarians/victory settings) — "
+            "compare ONLY against the v3 teacher ceiling, not v2 numbers."
+        )
 
     results: List[Dict[str, Any]] = []
     if not args.skip_controls:
@@ -639,6 +689,11 @@ def _run_eval_main(args: argparse.Namespace, log, touch_hb) -> None:
                 use_cycle_guard=use_g,
                 batch_envs=args.batch_envs,
                 eval_seed=args.eval_seed,
+                width=args.width,
+                height=args.height,
+                players=args.players,
+                barbarians=barbarians,
+                victory_kwargs=victory_kwargs,
             )
             results.append(r)
             _print_row(r, log_fn=log)
@@ -673,6 +728,11 @@ def _run_eval_main(args: argparse.Namespace, log, touch_hb) -> None:
                 eval_seed=args.eval_seed,
                 heartbeat_cb=touch_hb,
                 carry_hidden=not args.zero_hidden,
+                width=args.width,
+                height=args.height,
+                players=args.players,
+                barbarians=barbarians,
+                victory_kwargs=victory_kwargs,
             )
             results.append(r)
             _print_row(r, log_fn=log)
