@@ -74,9 +74,10 @@ fn only_a_full_civilization_moves_its_border_with_its_own_culture() {
     }
 }
 
-/// The engine's own border curve, read off what it does: the next plot costs
-/// `10 + 6 × plots^1.3` past the first seven, truncated, and whatever Culture
-/// that leaves stays banked toward the plot after it.
+/// The border curve: the next plot costs floor((10 + (6 n)^1.3) × speed%),
+/// n = the plots this city has taken with Culture. Plots it got any other
+/// way (here: claimed, as a purchase or a hand-over would) do not raise the
+/// price, and whatever Culture the plot leaves stays banked.
 #[test]
 fn a_plot_costs_the_shipped_curve_and_the_change_stays_banked() {
     let (mut game, city, center) = controlled_game(941_103);
@@ -85,8 +86,9 @@ fn a_plot_costs_the_shipped_curve_and_the_change_stays_banked() {
     }
     let owned = game.cities[&city].owned_tiles.len();
     assert_eq!(owned, 19, "the centre and two full rings");
-    // A literal, not the formula again: 10 + 6 × 12^1.3 is 161.7.
-    let need = 161.0;
+    // No plot taken with Culture yet: the first culture plot, 10 at Standard,
+    // however many plots the city was handed.
+    let need = 10.0;
 
     // One turn's Culture, measured rather than assumed.
     game.cities.get_mut(&city).unwrap().border_culture = 0.0;
@@ -112,6 +114,8 @@ fn a_plot_costs_the_shipped_curve_and_the_change_stays_banked() {
         (change - 3.0).abs() < 0.5,
         "the plot spends the curve and no more: {change}"
     );
+    // The next culture plot is n = 1: floor(10 + 6^1.3) = 20 at Standard.
+    assert_eq!(game.cities[&city].culture_plots, Some(1));
 }
 
 #[test]

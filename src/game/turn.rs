@@ -607,15 +607,30 @@ impl Game {
                 + (self.pantheon_effect(pid, crate::name!("border_growth_pct"))
                     + self.governor_effect(pid, cid, crate::name!("border_growth_pct")))
                     / 100.0;
+            let speed = self.game_speed;
             let city = self.cities.get_mut(&cid).unwrap();
-            // Borders grow on the city's Culture, and the next plot costs the
-            // shipped curve: 10 + 6 * plots^1.3.
-            city.border_culture += ys.culture * border_mult;
-            let plots = (owned - 7).max(0) as f64;
-            let need_b = (10.0 + 6.0 * plots.powf(1.3)).trunc();
+            // Borders grow on the city's Culture (none banked on the founding
+            // turn: the save after founding holds 0). The next plot costs
+            // floor((CULTURE_COST_FIRST_PLOT 10 + (LATER_PLOT_MULTIPLIER 6 * n)
+            // ^ LATER_PLOT_EXPONENT 1.3) * speed%), n = the plots this city has
+            // already taken with Culture; bought or transferred plots do not
+            // count. Measured on the per-city border bank in 100 Online saves:
+            // 5, 10, 17, 26, 36, 46 for n = 0..5 (29/35 costs exact, the rest
+            // within the turn's culture change). Mirrored and old cities that
+            // never counted fall back to their owned plots beyond the first 7.
+            if !founding_turn {
+                city.border_culture += ys.culture * border_mult;
+            }
+            let plots = city.culture_plots.map_or((owned - 7).max(0) as u32, |n| n);
+            let need_b = Game::border_plot_culture_cost(speed, plots);
             if city.border_culture >= need_b {
                 city.border_culture -= need_b;
+                let before = self.cities[&cid].owned_tiles.len();
                 self.expand_borders(cid);
+                let city = self.cities.get_mut(&cid).unwrap();
+                if city.owned_tiles.len() > before {
+                    city.culture_plots = Some(plots + 1);
+                }
             }
         }
         let besieged = self.city_under_siege(cid);
@@ -639,5 +654,18 @@ impl Game {
         }
         let city_upkeep = self.city_infrastructure_gold_maintenance(&self.cities[&cid]);
         (ys, city_upkeep, upkeep_updates)
+    }
+}
+
+/// Culture a city needs for its next plot after taking `plots` with Culture:
+/// floor((10 + (6 * plots)^1.3) * the speed's cost multiplier). Base GS
+/// `CULTURE_COST_FIRST_PLOT` 10, `CULTURE_COST_LATER_PLOT_MULTIPLIER` 6,
+/// `CULTURE_COST_LATER_PLOT_EXPONENT` 1.3 (unchanged by BBG). Online: 5, 10,
+/// 17, 26, 36, 46, 57.
+impl Game {
+    pub fn border_plot_culture_cost(speed: crate::setup::GameSpeed, plots: u32) -> f64 {
+        speed
+            .scale(10.0 + (6.0 * f64::from(plots)).powf(1.3))
+            .floor()
     }
 }

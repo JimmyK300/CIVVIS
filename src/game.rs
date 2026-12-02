@@ -4284,6 +4284,11 @@ pub struct City {
     #[serde(default)]
     pub strategic_resource_commitments: BTreeMap<String, f64>,
     pub border_culture: f64,
+    /// Plots this city has taken with Culture (not bought, not handed over):
+    /// the `n` of the next plot's cost. `None` for mirrored cities and old
+    /// saves, which fall back to their owned plots beyond the first seven.
+    #[serde(default)]
+    pub culture_plots: Option<u32>,
     pub hp: i32,
     pub buildings: Vec<Name>,
     /// Economic Great Works housed in Stock Exchange/Seaport Product slots.

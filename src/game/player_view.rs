@@ -647,6 +647,7 @@ fn public_city(c: &RememberedCity) -> City {
         production_progress: Default::default(),
         strategic_resource_commitments: Default::default(),
         border_culture: 0.0,
+        culture_plots: None,
         hp: c.hp,
         buildings: Vec::new(),
         products: Vec::new(),
