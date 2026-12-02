@@ -26,10 +26,14 @@ families. It also found three independent structural bugs:
   era;
 - the 40-turn minimum existed, but the ten-turn warning and 60-turn maximum did
   not; all three are now speed-scaled and serialized (on Online speed, minimum
-  and maximum scale at 50% to 20 and 30 turns — inferred from one game's dates
-  and confirmed by the owner (2026-12-02) — while the ten-turn warning stays on
-  `GameSpeed::scale_turns`, giving 8 turns on Online, and all other speeds stay
-  on `GameSpeed::scale_turns`);
+  and maximum scale at 50% to 20 and 30 turns — inferred from one real game's
+  era dates (31, 51, 71) and from the Quick 26–40 observation; no rules source;
+  owner unsure — while the ten-turn warning stays on `GameSpeed::scale_turns`,
+  giving 8 turns on Online, and all other speeds stay on `GameSpeed::scale_turns`.
+  **OPEN:** the simulator's Quick bounds are currently `35 / 50`, which
+  conflicts with the 26–40 Quick observation (`40` and `60` × Quick's `67%`
+  cost multiplier) and suggests era min/max may scale with cost percent at
+  every speed);
 - stock Gathering Storm thresholds were using Dramatic Ages overrides. Stock is
   base 14/28 scaled by the speed's slight multiplier (`GameSpeed::slight_percent`:
   Online 80%, Quick 90%, Standard 100%, Epic 110%, Marathon 120%) and floored
@@ -154,12 +158,14 @@ before turn 40 of the current world era, and an untriggered era arms the same
 warning in time to end at the turn-60 maximum. A transition advances exactly
 one era, so a late research grant cannot skip age judgments. At Online speed
 only, minimum and maximum scale at 50% (20 and 30 turns) via
-`Game::era_turn_bounds` — inferred from one game's dates (turns 31, 51, 71:
-`1 + 30`, then `+20`, `+20`) and confirmed by the owner (2026-12-02).
+`Game::era_turn_bounds` — inferred from one real game's era dates (31, 51, 71)
+and from the Quick 26–40 observation; no rules source; owner unsure.
 `NEXT_ERA_COUNTDOWN_TURNS` (10) stays on `GameSpeed::scale_turns` (8 turns on
-Online), and Quick/Standard/Epic/Marathon are unchanged. Opening games start on
-turn 1 with `world_era_since = 1`, so an untriggered Online Ancient era closes
-at turn 31.
+Online), and Quick/Standard/Epic/Marathon are unchanged (**OPEN:** Quick is
+currently `35 / 50` in the simulator, conflicting with the 26–40 Quick
+observation and suggesting min/max may scale with cost percent at every speed).
+Opening games start on turn 1 with `world_era_since = 1`, so an untriggered
+Online Ancient era closes at turn 31.
 
 ### What the fixes did, and the answer to the question that started this
 

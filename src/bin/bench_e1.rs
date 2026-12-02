@@ -6,7 +6,7 @@
 //!   cargo run --profile ci --bin bench_e1 -- --seeds 8 --threads 4 [--barbarians] [--out results.json]
 
 use civvis::ai::{AdvancedAi, Ai, BackboneConfig, DedicationKeyMode};
-use civvis::game::{Game, GameOptions, TurnStats, VictoryConditions};
+use civvis::game::{Game, GameOptions, Item, TurnStats, VictoryConditions};
 use civvis::name::Name;
 use civvis::setup::{MapScript, CIV6_MAP_SIZES};
 use civvis::strategies;
@@ -16,7 +16,52 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
 
-const CURVE_TURNS: [u32; 11] = [25, 40, 50, 55, 60, 65, 70, 73, 75, 90, 100];
+const CURVE_TURNS: [u32; 16] = [2, 5, 10, 15, 20, 25, 40, 50, 55, 60, 65, 70, 73, 75, 90, 100];
+const EARLY_CHECKPOINT_TURNS: [u32; 6] = [2, 5, 10, 15, 20, 25];
+
+#[derive(Clone, Debug, Default, Serialize)]
+struct CitySnap {
+    pop: i32,
+    food: f64,
+    production: f64,
+    building: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+struct EarlyCheckpoint {
+    turn: u32,
+    cities: usize,
+    total_pop: i32,
+    total_food: f64,
+    total_production: f64,
+    total_science: f64,
+    total_culture: f64,
+    total_gold: f64,
+    first_three_cities: Vec<CitySnap>,
+    tiles_improved: usize,
+    builders_alive: usize,
+    traders_idle: usize,
+    active_routes: usize,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+struct MomentTally {
+    count: i64,
+    points: i64,
+}
+
+fn format_item(item: &Item) -> String {
+    match item {
+        Item::Unit { unit } => format!("unit:{}", unit.as_str()),
+        Item::Formation { unit, formation } => format!("formation{}:{}", formation, unit.as_str()),
+        Item::Building { building } => format!("building:{}", building.as_str()),
+        Item::District { district, .. } => format!("district:{}", district.as_str()),
+        Item::Wonder { wonder, .. } => format!("wonder:{}", wonder.as_str()),
+        Item::Repair { repair, .. } => format!("repair:{}", repair.as_str()),
+        Item::Project { project } => format!("project:{}", project.as_str()),
+        Item::Product { product } => format!("product:{}", product.as_str()),
+    }
+}
 
 #[derive(Clone, Debug, Default, Serialize)]
 struct EraChangeEvent {
@@ -53,10 +98,19 @@ struct GameTelemetry {
     victory_type: Option<String>,
     seat_alive: bool,
     curve: BTreeMap<u32, TurnPoint>,
+    early_checkpoints: BTreeMap<u32, EarlyCheckpoint>,
     // Timing checkpoints (owner pace)
+    t_scout_1: Option<u32>,
+    t_scout_2: Option<u32>,
     t_settler_1: Option<u32>,
     t_settler_2: Option<u32>,
+    t_city_1: Option<u32>,
+    t_city_2: Option<u32>,
     t_city_3: Option<u32>,
+    t_first_builder: Option<u32>,
+    t_first_trader: Option<u32>,
+    t_first_district_placed: Option<u32>,
+    t_pantheon: Option<u32>,
     t_currency: Option<u32>,
     t_first_ch: Option<u32>,
     t_first_market: Option<u32>,
@@ -73,6 +127,7 @@ struct GameTelemetry {
     classical_dedication: String,
     medieval_dedication: String,
     era_changes: Vec<EraChangeEvent>,
+    era_moments: BTreeMap<usize, BTreeMap<String, MomentTally>>,
     // Per-game final counts
     commercial_hubs: usize,
     markets: usize,
@@ -227,11 +282,14 @@ fn run_single_game(
     }
 
     let mut seen_units: BTreeSet<u32> = g.player_unit_ids(seat).into_iter().collect();
+    let mut scouts_built: usize = 0;
     let mut settlers_built: usize = 0;
     let mut builders_built: usize = 0;
     let mut traders_built: usize = 0;
     let mut prev_trader_stock: i64 = 0;
     let mut max_active_routes: i64 = 0;
+    let mut prev_moment_counts: BTreeMap<String, i64> = BTreeMap::new();
+    let mut prev_era_score: i64 = g.players[seat].era_score;
 
     let mut tel = GameTelemetry {
         bot: bot_name.to_string(),
@@ -242,9 +300,130 @@ fn run_single_game(
     };
     let mut last_golden_era: Option<usize> = None;
 
+    let record_moments = |g: &Game,
+                          era_bucket: usize,
+                          prev_counts: &mut BTreeMap<String, i64>,
+                          prev_score: &mut i64,
+                          tel: &mut GameTelemetry| {
+        let p = &g.players[seat];
+        let has_taj = g
+            .player_city_ids(seat)
+            .into_iter()
+            .any(|cid| g.cities[&cid].wonders.contains_key(&Name::new("taj_mahal")));
+        let mut moment_pts_delta: i64 = 0;
+        let bucket = tel.era_moments.entry(era_bucket).or_default();
+        for (k, &cnt) in &p.counters {
+            let Some(moment) = k.strip_prefix("historic_moment_awards:") else {
+                continue;
+            };
+            let prev = prev_counts.get(moment).copied().unwrap_or(0);
+            if cnt > prev {
+                let delta = cnt - prev;
+                prev_counts.insert(moment.to_string(), cnt);
+                let base = g
+                    .rules
+                    .historic_moments
+                    .get(moment)
+                    .map_or(0, |spec| spec.era_score);
+                let bonus = if has_taj && base >= 2 { 1 } else { 0 };
+                let pts = delta * (base + bonus);
+                moment_pts_delta += pts;
+                let entry = bucket.entry(moment.to_string()).or_default();
+                entry.count += delta;
+                entry.points += pts;
+            }
+        }
+        let cur_score = p.era_score;
+        if cur_score > *prev_score {
+            let ded_pts = (cur_score - *prev_score) - moment_pts_delta;
+            if ded_pts > 0 {
+                let entry = bucket.entry("DEDICATION".to_string()).or_default();
+                entry.count += 1;
+                entry.points += ded_pts;
+            }
+        }
+        *prev_score = cur_score;
+    };
+
+    let capture_early_checkpoint = |g: &Game, tel: &mut GameTelemetry| {
+        let turn = g.turn;
+        if !EARLY_CHECKPOINT_TURNS.contains(&turn) {
+            return;
+        }
+        let mut cids = g.player_city_ids(seat);
+        cids.sort_unstable();
+        let mut total_pop = 0i32;
+        let mut total_food = 0.0f64;
+        let mut total_production = 0.0f64;
+        let mut total_science = 0.0f64;
+        let mut total_culture = 0.0f64;
+        let mut total_gold = 0.0f64;
+        let mut improved_positions = BTreeSet::new();
+        let mut first_three_cities = Vec::new();
+        for (idx, &cid) in cids.iter().enumerate() {
+            let c = &g.cities[&cid];
+            let y = g.city_yields(cid);
+            total_pop += c.pop;
+            total_food += y.food;
+            total_production += y.production;
+            total_science += y.science;
+            total_culture += y.culture;
+            total_gold += y.gold;
+            for &pos in &c.owned_tiles {
+                if let Some(tile) = g.map.get(pos) {
+                    if tile.improvement.is_some() && !tile.pillaged {
+                        improved_positions.insert(pos);
+                    }
+                }
+            }
+            if idx < 3 {
+                let building = c
+                    .queue
+                    .first()
+                    .map(format_item)
+                    .unwrap_or_else(|| "idle".to_string());
+                first_three_cities.push(CitySnap {
+                    pop: c.pop,
+                    food: y.food,
+                    production: y.production,
+                    building,
+                });
+            }
+        }
+        let mut builders_alive = 0usize;
+        let mut traders_idle = 0usize;
+        for uid in g.player_unit_ids(seat) {
+            match g.units[&uid].kind.as_str() {
+                "builder" => builders_alive += 1,
+                "trader" => traders_idle += 1,
+                _ => {}
+            }
+        }
+        let active_routes = g.active_routes(seat).max(0) as usize;
+        tel.early_checkpoints.insert(
+            turn,
+            EarlyCheckpoint {
+                turn,
+                cities: cids.len(),
+                total_pop,
+                total_food,
+                total_production,
+                total_science,
+                total_culture,
+                total_gold,
+                first_three_cities,
+                tiles_improved: improved_positions.len(),
+                builders_alive,
+                traders_idle,
+                active_routes,
+            },
+        );
+    };
+
     let observe = |g: &Game,
                        tel: &mut GameTelemetry,
                        seen_units: &mut BTreeSet<u32>,
+                       scouts_built: &mut usize,
                        settlers_built: &mut usize,
                        builders_built: &mut usize,
                        traders_built: &mut usize,
@@ -263,6 +442,14 @@ fn run_single_game(
             }
             if seen_units.insert(uid) {
                 match kind {
+                    "scout" => {
+                        *scouts_built += 1;
+                        if *scouts_built == 1 && tel.t_scout_1.is_none() {
+                            tel.t_scout_1 = Some(turn);
+                        } else if *scouts_built == 2 && tel.t_scout_2.is_none() {
+                            tel.t_scout_2 = Some(turn);
+                        }
+                    }
                     "settler" => {
                         *settlers_built += 1;
                         if *settlers_built == 1 && tel.t_settler_1.is_none() {
@@ -271,7 +458,12 @@ fn run_single_game(
                             tel.t_settler_2 = Some(turn);
                         }
                     }
-                    "builder" => *builders_built += 1,
+                    "builder" => {
+                        *builders_built += 1;
+                        if tel.t_first_builder.is_none() {
+                            tel.t_first_builder = Some(turn);
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -283,6 +475,9 @@ fn run_single_game(
         let cur_trader_stock = active_r + idle_traders;
         if cur_trader_stock > *prev_trader_stock {
             *traders_built += (cur_trader_stock - *prev_trader_stock) as usize;
+            if tel.t_first_trader.is_none() && *traders_built >= 1 {
+                tel.t_first_trader = Some(turn);
+            }
         }
         *prev_trader_stock = cur_trader_stock;
         *max_active_routes = (*max_active_routes).max(active_r);
@@ -327,8 +522,28 @@ fn run_single_game(
 
         let cids = g.player_city_ids(seat);
         let n_cities = cids.len() as u32;
+        if n_cities >= 1 && tel.t_city_1.is_none() {
+            tel.t_city_1 = Some(turn);
+        }
+        if n_cities >= 2 && tel.t_city_2.is_none() {
+            tel.t_city_2 = Some(turn);
+        }
         if n_cities >= 3 && tel.t_city_3.is_none() {
             tel.t_city_3 = Some(turn);
+        }
+        if tel.t_pantheon.is_none() && p.pantheon.is_some() {
+            tel.t_pantheon = Some(turn);
+        }
+        if tel.t_first_district_placed.is_none()
+            && cids.iter().any(|cid| {
+                let c = &g.cities[cid];
+                !c.districts.is_empty()
+                    || c.queue
+                        .iter()
+                        .any(|item| matches!(item, Item::District { .. }))
+            })
+        {
+            tel.t_first_district_placed = Some(turn);
         }
         if turn == 30 {
             tel.cities_t30 = n_cities;
@@ -399,6 +614,7 @@ fn run_single_game(
                 &g,
                 &mut tel,
                 &mut seen_units,
+                &mut scouts_built,
                 &mut settlers_built,
                 &mut builders_built,
                 &mut traders_built,
@@ -414,6 +630,13 @@ fn run_single_game(
             ais[pid].take_turn(&mut g, pid);
         }
         if g.world_era > last_world_era {
+            record_moments(
+                &g,
+                last_world_era,
+                &mut prev_moment_counts,
+                &mut prev_era_score,
+                &mut tel,
+            );
             tel.era_changes.push(EraChangeEvent {
                 new_era: g.world_era,
                 turn: g.turn,
@@ -424,6 +647,30 @@ fn run_single_game(
                 shortfall: (pre_golden - pre_score).max(0),
             });
             last_world_era = g.world_era;
+            prev_era_score = g.players[seat].era_score;
+        } else {
+            record_moments(
+                &g,
+                last_world_era,
+                &mut prev_moment_counts,
+                &mut prev_era_score,
+                &mut tel,
+            );
+        }
+        if pid == seat {
+            observe(
+                &g,
+                &mut tel,
+                &mut seen_units,
+                &mut scouts_built,
+                &mut settlers_built,
+                &mut builders_built,
+                &mut traders_built,
+                &mut prev_trader_stock,
+                &mut max_active_routes,
+                &mut last_golden_era,
+            );
+            capture_early_checkpoint(&g, &mut tel);
         }
         let pre_score2 = g.players[seat].era_score;
         let pre_dark2 = g.players[seat].normal_age_threshold;
@@ -432,6 +679,13 @@ fn run_single_game(
             let _ = g.apply(pid, &civvis::game::Action::EndTurn);
         }
         if g.world_era > last_world_era {
+            record_moments(
+                &g,
+                last_world_era,
+                &mut prev_moment_counts,
+                &mut prev_era_score,
+                &mut tel,
+            );
             tel.era_changes.push(EraChangeEvent {
                 new_era: g.world_era,
                 turn: g.turn,
@@ -442,18 +696,14 @@ fn run_single_game(
                 shortfall: (pre_golden2 - pre_score2).max(0),
             });
             last_world_era = g.world_era;
-        }
-        if pid == seat {
-            observe(
+            prev_era_score = g.players[seat].era_score;
+        } else {
+            record_moments(
                 &g,
+                last_world_era,
+                &mut prev_moment_counts,
+                &mut prev_era_score,
                 &mut tel,
-                &mut seen_units,
-                &mut settlers_built,
-                &mut builders_built,
-                &mut traders_built,
-                &mut prev_trader_stock,
-                &mut max_active_routes,
-                &mut last_golden_era,
             );
         }
     }
@@ -623,9 +873,17 @@ fn print_summary(
     }
 
     println!("\n--- Timing Checkpoints (mean turn when achieved, hit/total) ---");
+    println!("  1st Scout:      {}", fmt_opt(mean_opt(rows.iter().map(|r| r.t_scout_1))));
+    println!("  2nd Scout:      {}", fmt_opt(mean_opt(rows.iter().map(|r| r.t_scout_2))));
     println!("  1st Settler:    {}", fmt_opt(mean_opt(rows.iter().map(|r| r.t_settler_1))));
     println!("  2nd Settler:    {}", fmt_opt(mean_opt(rows.iter().map(|r| r.t_settler_2))));
+    println!("  1st City:       {}", fmt_opt(mean_opt(rows.iter().map(|r| r.t_city_1))));
+    println!("  2nd City:       {}", fmt_opt(mean_opt(rows.iter().map(|r| r.t_city_2))));
     println!("  3rd City:       {}", fmt_opt(mean_opt(rows.iter().map(|r| r.t_city_3))));
+    println!("  1st Builder:    {}", fmt_opt(mean_opt(rows.iter().map(|r| r.t_first_builder))));
+    println!("  1st Trader:     {}", fmt_opt(mean_opt(rows.iter().map(|r| r.t_first_trader))));
+    println!("  1st District:   {}", fmt_opt(mean_opt(rows.iter().map(|r| r.t_first_district_placed))));
+    println!("  Pantheon:       {}", fmt_opt(mean_opt(rows.iter().map(|r| r.t_pantheon))));
     println!("  Currency:       {}", fmt_opt(mean_opt(rows.iter().map(|r| r.t_currency))));
     println!("  1st Comm Hub:   {}", fmt_opt(mean_opt(rows.iter().map(|r| r.t_first_ch))));
     println!("  1st Market:     {}", fmt_opt(mean_opt(rows.iter().map(|r| r.t_first_market))));
