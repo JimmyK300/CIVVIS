@@ -261,3 +261,29 @@ fn great_person_player_percentage_is_a_256th_ratio() {
     assert_eq!(after, want, "{before} at +15 %: ratio 38/256, not 1.15");
     assert!(after < before * 1.15);
 }
+
+/// Rule 2d (P3.1, FR P5.1): purchases in whole numbers. Plot: 25 x distance,
+/// GAME_PROGRESS 500 with P, SpeedScale, down to a multiple of 5 (the owner's
+/// Rome paid 30 at P = 7 and 35 at P = 10, distance 2, Online). Unit: 4 x the
+/// production cost for Gold, down to a multiple of 5 (Rome's T15 Scout: 60).
+#[test]
+fn purchases_price_in_whole_numbers_and_round_down_to_five() {
+    let mut g = game(false);
+    let spot = sites(&g, 1)[0];
+    let cid = g.place_city(0, spot, None);
+    let techs: Vec<Name> = g.rules.techs.keys().cloned().collect();
+    let civics: Vec<Name> = g.rules.civics.keys().cloned().collect();
+    g.players[0].techs.clear();
+    g.players[0].civics.clear();
+    g.players[0].techs.extend(techs.iter().take(6).cloned());
+    g.players[0].civics.extend(civics.iter().take(4).cloned());
+    // P = max(floor(600/77), floor(400/61)) = 7: 50 + 200 x 7 / 100 = 64 -> 32 -> 30.
+    assert_eq!(g.tile_purchase_cost(0, 50.0), 30.0);
+    g.players[0].techs.extend(techs.iter().skip(6).take(2).cloned());
+    // P = 10: 70 -> 35 -> 35.
+    assert_eq!(g.tile_purchase_cost(0, 50.0), 35.0);
+    // Distance 1 is 25 x 1, not ring two's 50.
+    assert_eq!(g.tile_purchase_cost(0, 25.0), 15.0, "25 + 100 x 10 / 100 = 35 -> 17 -> 15");
+    // Scout: 30 Production at Standard, 15 at Online; Gold 4 x 15 = 60.
+    assert_eq!(g.unit_purchase_cost(0, cid, "scout", "gold"), Some(60.0));
+}

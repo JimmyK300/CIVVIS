@@ -165,8 +165,9 @@ impl Game {
         if let Some(host) = self.host_purchase_price(cid, &asked, "faith") {
             return host.filter(|_| !self.purchase_is_blocked(cid, &asked));
         }
-        let discount = self.city_district_effect(city, "gold_faith_purchase_discount_pct");
-        Some(spec.cost * 2.0 * (1.0 - discount / 100.0).max(0.0))
+        let discount = self.city_district_effect(city, "gold_faith_purchase_discount_pct")
+            + self.gov_effects(pid).faith_purchase_discount_pct;
+        Some(self.binary_building_purchase_price(spec.cost, "faith", discount))
     }
 
     /// City-sensitive production cost. Flood Barriers scale with the number

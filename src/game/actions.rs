@@ -3836,18 +3836,46 @@ impl Game {
             2.. => 3.0,
             _ => 1.0,
         };
-        let mut cost = base_cost
-            * multiplier
-            * formation_multiplier
-            * (1.0 - purchase_discount / 100.0).max(0.0);
+        // Read from the game binary (binary_rules.md P3.1, FR P5.1): the price
+        // is whole-number arithmetic: base = 4 (Gold) or 2 (Faith) x the
+        // city's unit production cost; if the discount sum d != 0 (a negative
+        // d raises it), c = trunc((100 - d) x c / 100), at least 1; then
+        // rounded DOWN to a multiple of PURCHASE_DIVISOR 5.
+        let mut cost = (base_cost * multiplier * formation_multiplier + 1e-6).floor();
+        if purchase_discount != 0.0 {
+            cost = ((100.0 - purchase_discount) * cost / 100.0 + 1e-6).trunc().max(1.0);
+        }
         if spec.class == "military" {
             if self.congress_effect_active("mercenary_companies", "A", currency) {
                 cost *= 2.0;
             } else if self.congress_effect_active("mercenary_companies", "B", currency) {
-                cost *= 0.5;
+                cost = (cost * 0.5).floor();
             }
         }
-        Some(cost)
+        Some(Self::purchase_divisor_floor(cost))
+    }
+
+    /// `c - c mod PURCHASE_DIVISOR` (5): every Gold and Faith price of a
+    /// building, district, unit or plot is rounded down to a multiple of 5
+    /// (binary_rules.md P3.1). The binary takes the minimum of 1 before this
+    /// step, so a price below 5 comes out 0 (unreachable with real costs).
+    pub(crate) fn purchase_divisor_floor(cost: f64) -> f64 {
+        let c = (cost + 1e-6).floor();
+        c - c.rem_euclid(5.0)
+    }
+
+    /// Building purchase price in whole numbers (binary_rules.md P3.1):
+    /// SpeedScale(4 x Buildings.Cost) for Gold or SpeedScale(2 x Cost) for
+    /// Faith (the raw cost multiplied before the speed floor), the discount
+    /// applied only when the sum is > 0, at least 1, then down to a
+    /// multiple of 5.
+    pub(crate) fn binary_building_purchase_price(&self, raw_cost: f64, currency: &str, discount: f64) -> f64 {
+        let factor = if currency == "gold" { 4.0 } else { 2.0 };
+        let mut c = (self.game_speed.scale(factor * raw_cost) + 1e-6).floor();
+        if discount > 0.0 {
+            c = ((100.0 - discount) * c / 100.0 + 1e-6).trunc().max(1.0);
+        }
+        Self::purchase_divisor_floor(c)
     }
 
     /// What a purchase would be charged this moment, for a client to print
@@ -4380,7 +4408,8 @@ impl Game {
         let discount = self
             .city_district_effect(city, "gold_faith_purchase_discount_pct")
             .clamp(0.0, 100.0);
-        Some(self.item_cost_for_city(pid, cid, &item) * conversion * (1.0 - discount / 100.0))
+        let _ = conversion;
+        Some(self.binary_building_purchase_price(spec.cost, "faith", discount))
     }
 
     /// Stock Gold purchase price for an ordinary building. City defenses,
@@ -4420,7 +4449,12 @@ impl Game {
             .city_district_effect(&self.cities[&cid], "gold_faith_purchase_discount_pct")
             + self.gov_effects(pid).gold_purchase_discount_pct)
             .clamp(0.0, 100.0);
-        Some(self.item_cost_for_city(pid, cid, &item) * 4.0 * (1.0 - discount / 100.0))
+        // Flood Barriers keep the city-scaled price; every other building is
+        // priced from its raw cost as the binary does.
+        if building == "flood_barrier" {
+            return Some(self.item_cost_for_city(pid, cid, &item) * 4.0 * (1.0 - discount / 100.0));
+        }
+        Some(self.binary_building_purchase_price(spec.cost, "gold", discount))
     }
 
     pub(super) fn finish_purchased_building(&mut self, cid: u32, item: &Item) {

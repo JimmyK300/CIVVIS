@@ -11364,13 +11364,24 @@ impl Game {
     /// Surveyors/Expropriation. That order is observable on Marathon, where a
     /// 20% discount leaves prices divisible by four rather than five.
     pub fn tile_purchase_cost(&self, pid: usize, base: f64) -> f64 {
-        let progressed = base * (1.0 + 4.0 * self.game_progress_ratio(pid));
-        let speed_scaled = self.game_speed.scale(progressed);
-        let rounded = (speed_scaled / 5.0 + 1e-9).floor() * 5.0;
+        // Read from the game binary (binary_rules.md P3.1, FR P5.1), whole
+        // numbers throughout: c = base + ((5 x base - base) x P) / 100 with P
+        // the whole-percent game progress; SpeedScale (floor); down to a
+        // multiple of 5; THEN the city's plot-cost modifier as
+        // trunc((100 + m) x c / 100), so a discounted price may end off a 5.
+        // The owner's Rome paid 30, 30, 35 at P = 7, 9, 10 (distance 2).
+        let p = (100.0 * self.game_progress_ratio(pid) + 1e-6).floor();
+        let base = base.floor();
+        let progressed = base + ((5.0 * base - base) * p / 100.0).trunc();
+        let speed_scaled = (self.game_speed.scale(progressed) + 1e-6).floor();
+        let rounded = speed_scaled - speed_scaled.rem_euclid(5.0);
         let discount = self
             .policy_effect(pid, crate::name!("tile_purchase_discount_pct"))
             .clamp(0.0, 100.0);
-        rounded * (1.0 - discount / 100.0)
+        if discount == 0.0 {
+            return rounded;
+        }
+        ((100.0 - discount) * rounded / 100.0 + 1e-6).trunc()
     }
 
     /// The observed native price for annexing `pos` to `cid`, or the ordinary
@@ -11401,12 +11412,10 @@ impl Game {
         {
             return None;
         }
+        // 25 x distance from the purchasing city (PLOT_BUY_BASE_COST 50 x
+        // distance x 100 / 2 / 100; binary_rules.md P3.1), within 3.
         let base = match self.wdist(city.pos, pos) {
-            // Ring one is normally granted on foundation. It can become
-            // neutral after a neighboring city is razed, and then uses the
-            // same base price as ring two.
-            1 | 2 => 50.0,
-            3 => 75.0,
+            d @ 1..=3 => 25.0 * d as f64,
             _ => return None,
         };
         Some(self.tile_purchase_cost(pid, base))
