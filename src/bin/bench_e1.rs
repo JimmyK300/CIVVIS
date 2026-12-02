@@ -8,6 +8,7 @@
 use civvis::ai::{AdvancedAi, Ai, BackboneConfig, DedicationKeyMode};
 use civvis::game::{Game, GameOptions, TurnStats, VictoryConditions};
 use civvis::name::Name;
+use civvis::setup::{MapScript, CIV6_MAP_SIZES};
 use civvis::strategies;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -15,7 +16,18 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
 
-const CURVE_TURNS: [u32; 9] = [25, 40, 50, 55, 60, 65, 75, 90, 100];
+const CURVE_TURNS: [u32; 11] = [25, 40, 50, 55, 60, 65, 70, 73, 75, 90, 100];
+
+#[derive(Clone, Debug, Default, Serialize)]
+struct EraChangeEvent {
+    new_era: usize,
+    turn: u32,
+    era_score: i64,
+    dark_threshold: i64,
+    golden_threshold: i64,
+    age: String,
+    shortfall: i64,
+}
 
 #[derive(Clone, Debug, Default, Serialize)]
 struct TurnPoint {
@@ -60,6 +72,7 @@ struct GameTelemetry {
     medieval_age: String,
     classical_dedication: String,
     medieval_dedication: String,
+    era_changes: Vec<EraChangeEvent>,
     // Per-game final counts
     commercial_hubs: usize,
     markets: usize,
@@ -168,6 +181,10 @@ fn run_single_game(
     bot_name: &str,
     opponent_name: &str,
     players: usize,
+    width: i32,
+    height: i32,
+    map_script: MapScript,
+    difficulty: &str,
     seed: u64,
     seat: usize,
     city_states: usize,
@@ -176,8 +193,10 @@ fn run_single_game(
     force_multi_route: bool,
 ) -> GameTelemetry {
     let (bot_ai, spec_multi_route) = parse_bot_spec(bot_name);
-    let mut opts = GameOptions::new(players, 74, 46, seed, max_turns, city_states);
-    opts.difficulty = "prince".to_string();
+    let mut opts = GameOptions::new(players, width, height, seed, max_turns, city_states);
+    opts.map_script = map_script;
+    opts.difficulty = difficulty.to_string();
+    opts.handicap_exempt.insert(seat);
     opts.speed = "online".to_string();
     opts.barbarians = barbarians;
     opts.victory_conditions = VictoryConditions {
@@ -369,6 +388,7 @@ fn run_single_game(
     };
 
     let max_steps = (max_turns as usize + 2) * g.players.len().max(1);
+    let mut last_world_era = g.world_era;
     for _ in 0..max_steps {
         if g.winner.is_some() || g.turn > max_turns {
             break;
@@ -387,11 +407,41 @@ fn run_single_game(
                 &mut last_golden_era,
             );
         }
+        let pre_score = g.players[seat].era_score;
+        let pre_dark = g.players[seat].normal_age_threshold;
+        let pre_golden = g.players[seat].golden_age_threshold;
         if g.players[pid].alive {
             ais[pid].take_turn(&mut g, pid);
         }
+        if g.world_era > last_world_era {
+            tel.era_changes.push(EraChangeEvent {
+                new_era: g.world_era,
+                turn: g.turn,
+                era_score: pre_score,
+                dark_threshold: pre_dark,
+                golden_threshold: pre_golden,
+                age: g.players[seat].age.clone(),
+                shortfall: (pre_golden - pre_score).max(0),
+            });
+            last_world_era = g.world_era;
+        }
+        let pre_score2 = g.players[seat].era_score;
+        let pre_dark2 = g.players[seat].normal_age_threshold;
+        let pre_golden2 = g.players[seat].golden_age_threshold;
         if g.winner.is_none() && g.current == pid {
             let _ = g.apply(pid, &civvis::game::Action::EndTurn);
+        }
+        if g.world_era > last_world_era {
+            tel.era_changes.push(EraChangeEvent {
+                new_era: g.world_era,
+                turn: g.turn,
+                era_score: pre_score2,
+                dark_threshold: pre_dark2,
+                golden_threshold: pre_golden2,
+                age: g.players[seat].age.clone(),
+                shortfall: (pre_golden2 - pre_score2).max(0),
+            });
+            last_world_era = g.world_era;
         }
         if pid == seat {
             observe(
@@ -528,12 +578,24 @@ fn fmt_opt(stat: (f64, usize, usize)) -> String {
     }
 }
 
-fn print_summary(bot: &str, rows: &[GameTelemetry], players: usize, city_states: usize, max_turns: u32) {
+fn print_summary(
+    bot: &str,
+    rows: &[GameTelemetry],
+    players: usize,
+    width: i32,
+    height: i32,
+    map_script: &str,
+    difficulty: &str,
+    city_states: usize,
+    max_turns: u32,
+) {
     let n = rows.len() as f64;
     println!("\n======================================================================");
     println!(
-        "BOT: {bot} (N = {} games, 74x46, {}p vs stock, {} CS, Online, Prince, vic=sci+cul+score)",
+        "BOT: {bot} (N = {} games, {}x{} {map_script}, {}p vs {difficulty} stock, {} CS, Online, base GS, vic=sci+cul+score)",
         rows.len(),
+        width,
+        height,
         players,
         city_states
     );
@@ -627,6 +689,64 @@ fn print_summary(bot: &str, rows: &[GameTelemetry], players: usize, city_states:
         rows.len()
     );
 
+    // Era-score telemetry per era transition
+    let mut by_era: BTreeMap<usize, Vec<&EraChangeEvent>> = BTreeMap::new();
+    for r in rows {
+        for ev in &r.era_changes {
+            by_era.entry(ev.new_era).or_default().push(ev);
+        }
+    }
+    if !by_era.is_empty() {
+        println!("\n--- Era-Score Telemetry at Era Changes ---");
+        println!(
+            "  {:12} | {:>5} | {:>6} | {:>9} | {:>8} | {:>7} | {:>7} | {:>14}",
+            "New Era", "N", "Turn", "Gold/Her%", "EraScore", "DarkThr", "GoldThr", "MissShortfall"
+        );
+        for (era, evs) in &by_era {
+            let era_name = match *era {
+                1 => "Classical",
+                2 => "Medieval",
+                3 => "Renaissance",
+                4 => "Industrial",
+                5 => "Modern",
+                6 => "Atomic",
+                7 => "Information",
+                _ => "Future",
+            };
+            let k = evs.len() as f64;
+            let mean_turn = evs.iter().map(|e| e.turn as f64).sum::<f64>() / k;
+            let mean_score = evs.iter().map(|e| e.era_score as f64).sum::<f64>() / k;
+            let mean_dark = evs.iter().map(|e| e.dark_threshold as f64).sum::<f64>() / k;
+            let mean_gold = evs.iter().map(|e| e.golden_threshold as f64).sum::<f64>() / k;
+            let gh = evs
+                .iter()
+                .filter(|e| matches!(e.age.as_str(), "golden" | "heroic"))
+                .count();
+            let missed: Vec<i64> = evs
+                .iter()
+                .filter(|e| !matches!(e.age.as_str(), "golden" | "heroic"))
+                .map(|e| e.shortfall)
+                .collect();
+            let miss_str = if missed.is_empty() {
+                "none (0)".to_string()
+            } else {
+                let m = missed.iter().sum::<i64>() as f64 / missed.len() as f64;
+                format!("{m:.1} (n={})", missed.len())
+            };
+            println!(
+                "  {:12} | {:>5} | {:>6.1} | {:>8.1}% | {:>8.1} | {:>7.1} | {:>7.1} | {:>14}",
+                era_name,
+                evs.len(),
+                mean_turn,
+                100.0 * gh as f64 / k,
+                mean_score,
+                mean_dark,
+                mean_gold,
+                miss_str,
+            );
+        }
+    }
+
     println!("\n--- Per-Game Build Totals (mean over {} games) ---", rows.len());
     println!(
         "  CommHub={:.2}  Market={:.2}  Bank={:.2}  TraderBuilt={:.2} (MaxActiveRoutes={:.2}, MaxRoutesToCap={:.2}, EndRoutesToCap={:.1}%)",
@@ -715,6 +835,11 @@ fn main() {
     let mut start_seed: u64 = 70_001;
     let mut threads: usize = 4;
     let mut players: usize = 2;
+    let mut seats_per_seed: Option<usize> = None;
+    let mut width: i32 = 74;
+    let mut height: i32 = 46;
+    let mut map_script_name: String = "pangaea".to_string();
+    let mut difficulty: String = "prince".to_string();
     let mut city_states: usize = 5;
     let mut max_turns: u32 = 120;
     let mut barbarians: bool = false;
@@ -740,6 +865,36 @@ fn main() {
             "--players" => {
                 i += 1;
                 players = args[i].parse().expect("invalid --players");
+            }
+            "--seats" => {
+                i += 1;
+                seats_per_seed = Some(args[i].parse().expect("invalid --seats"));
+            }
+            "--width" => {
+                i += 1;
+                width = args[i].parse().expect("invalid --width");
+            }
+            "--height" => {
+                i += 1;
+                height = args[i].parse().expect("invalid --height");
+            }
+            "--size" => {
+                i += 1;
+                let id = args[i].to_lowercase();
+                let spec = CIV6_MAP_SIZES
+                    .iter()
+                    .find(|s| s.id == id)
+                    .unwrap_or_else(|| panic!("unknown --size `{id}`"));
+                width = spec.width;
+                height = spec.height;
+            }
+            "--map-script" | "--map" => {
+                i += 1;
+                map_script_name = args[i].clone();
+            }
+            "--difficulty" => {
+                i += 1;
+                difficulty = args[i].to_lowercase();
             }
             "--city-states" => {
                 i += 1;
@@ -768,17 +923,21 @@ fn main() {
         i += 1;
     }
 
+    let map_script = MapScript::from_id(&map_script_name)
+        .unwrap_or_else(|| panic!("unknown --map-script `{map_script_name}`"));
+    let n_seats = seats_per_seed.unwrap_or(players).min(players).max(1);
+
     let t0 = Instant::now();
     println!(
-        "E1 Benchmark: bots={bots:?}, players={players}, seeds={seeds_n} (start={start_seed}, x{players} seats = {} games/bot), threads={threads}, 74x46, cs={city_states}, turns={max_turns}, barbarians={barbarians}, vic=sci+cul+score",
-        seeds_n * players
+        "E1 Benchmark: bots={bots:?}, players={players}, seeds={seeds_n} (start={start_seed}, x{n_seats} seats = {} games/bot), threads={threads}, {width}x{height} {map_script_name}, diff={difficulty}, cs={city_states}, turns={max_turns}, barbarians={barbarians}, vic=sci+cul+score",
+        seeds_n * n_seats
     );
 
     let mut jobs: Vec<(String, u64, usize)> = Vec::new();
     for bot in &bots {
         for s in 0..seeds_n {
             let seed = start_seed + s as u64;
-            for seat in 0..players {
+            for seat in 0..n_seats {
                 jobs.push((bot.clone(), seed, seat));
             }
         }
@@ -801,6 +960,10 @@ fn main() {
                     bot,
                     "stock",
                     players,
+                    width,
+                    height,
+                    map_script,
+                    &difficulty,
                     seed,
                     seat,
                     city_states,
@@ -826,7 +989,17 @@ fn main() {
     let all = results.into_inner().unwrap();
     for bot in &bots {
         let subset: Vec<GameTelemetry> = all.iter().filter(|r| r.bot == *bot).cloned().collect();
-        print_summary(bot, &subset, players, city_states, max_turns);
+        print_summary(
+            bot,
+            &subset,
+            players,
+            width,
+            height,
+            &map_script_name,
+            &difficulty,
+            city_states,
+            max_turns,
+        );
     }
 
     if let Some(path) = out_path {
