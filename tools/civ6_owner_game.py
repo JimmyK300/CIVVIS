@@ -112,11 +112,10 @@ def net_commands(logs: Path) -> list[dict]:
         line = STAMP.sub("", raw.rstrip("\n"))
         if line.startswith("Game Turn:"):
             turn = int(line.split(":")[1])
-            if turn == 1:
-                # Every "Game Turn: 1" marker is a game (re)start.
-                commands = []
-            elif turn < last:
-                commands = [c for c in commands if c["turn"] < turn] if turn > 1 else []
+            if turn <= last:
+                # A turn marker repeated or lower is a reload of that turn's
+                # autosave (turn 1: a restart): its earlier commands are void.
+                commands = [c for c in commands if c["turn"] < turn]
             last = turn
             continue
         if not line.startswith("GameCore SEND:"):
@@ -520,6 +519,150 @@ def seat_names(towns: list[dict], logged: dict, cache: Path) -> dict[int, str]:
     return out
 
 
+# --------------------------------------------------------------------------- replay script
+
+CIVVIS_CIV = {"OTTOMAN": "Ottomans"}
+
+
+def districts_from_saves(saves: Path, cache: Path, last_turn: int, human: int = HUMAN) -> list[dict]:
+    """Each human district's plot and the first save it appears in.
+
+    The plot block's (uint16 n, uint16 n + 1) pair at offset 8 is a per-player
+    district id: city centres carry one too, so a district is an id seen on a
+    plot that is not a city's own plot.
+    """
+    names = save_map.type_names(cache)
+    seen: dict[int, dict] = {}
+    import struct
+    for turn in range(1, last_turn + 1):
+        path = saves / f"AutoSave_{turn:04d}.Civ6Save"
+        if not path.exists():
+            continue
+        blob = save_map.game_state(path.read_bytes())
+        raw = save_map.raw_plots(blob, names, 96, 60)
+        tiles = save_map.plots(blob, names)
+        centres = {(c["x"], c["y"]) for c in save_map.cities(blob, tiles)}
+        for index, (_, rec) in enumerate(raw):
+            n = save_map.u32(rec, 51)
+            tail = rec[(55 if n == 0 else 59 + 20 * n):]
+            if len(tail) != 17 or tail[12] != human:
+                continue
+            a, b = struct.unpack("<HH", tail[8:12])
+            if b != a + 1:
+                continue
+            pos = (index % 96, index // 96)
+            if a not in seen:
+                seen[a] = {"id": a, "x": pos[0], "y": pos[1], "first_save": turn,
+                           "city": save_map.u32(tail, 0), "centre": pos in centres}
+    return sorted(seen.values(), key=lambda d: d["id"])
+
+
+def script(data: dict, saves: Path, cache: Path, last_turn: int, logs: Path) -> dict:
+    stats = player_stats(logs)
+    # Seats -> civs from the last save that has every major's cities.
+    names = save_map.type_names(cache)
+    probe = saves / f"AutoSave_{last_turn:04d}.Civ6Save"
+    blob = save_map.game_state(probe.read_bytes())
+    tiles = save_map.plots(blob, names)
+    towns = save_map.cities(blob, tiles)
+    seats = seat_names(towns, stats.get(last_turn - 1, {}), cache)
+    majors = [seats[s] for s in sorted(seats) if s is not None and s < 7]
+    players = [CIVVIS_CIV.get(c.replace("CIVILIZATION_", ""), c.replace("CIVILIZATION_", "").title())
+               for c in majors]
+    city_plot = {c["name"]: (c["x"], c["y"]) for c in towns if c["owner"] == HUMAN}
+    districts = [d for d in districts_from_saves(saves, cache, last_turn) if not d["centre"]]
+    # City id -> plot (ids in the plot block are city ids).
+    id_plot = {c["id"]: (c["x"], c["y"]) for c in towns if c["owner"] == HUMAN}
+    turns: dict[int, dict] = collections.defaultdict(lambda: collections.defaultdict(list))
+    for turn, cmds in data["turns"].items():
+        t = int(turn)
+        for c in cmds:
+            if c["kind"] == "unit" and c["op"] == "FOUND_CITY" and c.get("at"):
+                turns[t]["found"].append(c["at"])
+            elif c["kind"] == "unit" and c["op"] == "BUILD_IMPROVEMENT" and c.get("at"):
+                turns[t]["improve"].append({"x": c["at"][0], "y": c["at"][1], "improvement": c["improvement"]})
+            elif c["kind"] == "player" and c["op"] == "RESEARCH" and c["args"]:
+                turns[t]["research"] = c["args"][0]
+            elif c["kind"] == "player" and c["op"] == "PROGRESS_CIVIC" and c["args"]:
+                turns[t]["civic"] = c["args"][0]
+            elif c["kind"] == "player" and c["op"] == "FOUND_PANTHEON" and c["args"]:
+                turns[t]["pantheon"] = c["args"][0]
+    # Production per city per turn; districts get the plot the saves show.
+    unplaced = {}
+    for d in districts:
+        unplaced.setdefault(id_plot.get(d["city"]), []).append(d)
+    placed: dict[tuple, dict] = {}
+    for t, rows in data["production"].items():
+        for q in rows:
+            plot = city_plot.get(q["city"])
+            if plot is None:
+                continue
+            entry = {"city": plot, "item": q["item"]}
+            if q["item"].startswith("DISTRICT_"):
+                key = (plot, q["item"])
+                if key not in placed and unplaced.get(plot):
+                    placed[key] = unplaced[plot].pop(0)
+                if key in placed:
+                    entry["at"] = [placed[key]["x"], placed[key]["y"]]
+            turns[int(t)]["produce"].append(entry)
+    astar = astar_positions(logs, data["human_civ"])
+    start, seen_units = [], set()
+    for row in astar:
+        if row["turn"] != 1 or row["unit"] in seen_units:
+            continue
+        seen_units.add(row["unit"])
+        start.append({"kind": row["type"].replace("UNIT_", "").lower(), "x": row["from"][0], "y": row["from"][1]})
+    return {"players": players, "start_units": start,
+            "districts": districts, "turns": {t: dict(v) for t, v in sorted(turns.items())}}
+
+
+# --------------------------------------------------------------------------- compare a replay
+
+SERIES = ("cities", "population", "techs", "civics", "tiles_owned", "food", "production", "science",
+          "culture", "gold", "faith")
+
+
+def compare(logs: Path, replay: Path, civ: str = "CIVILIZATION_ROME") -> dict:
+    """Per-turn sim vs log for the human player, and per-city production."""
+    stats = player_stats(logs)
+    queue = build_queue(logs)
+    lines = [json.loads(l) for l in replay.read_text(encoding="utf-8").splitlines() if l.strip()]
+    rows, first = [], {}
+    for line in lines:
+        t = line["turn"]
+        start = line["start"]
+        want = stats.get(t, {}).get(civ)
+        if not want:
+            continue
+        sim = {k: start[k] for k in ("cities", "population", "techs", "civics", "tiles_owned")}
+        for k in ("food", "production", "science", "culture", "gold", "faith"):
+            sim[k] = start["yields"][k]
+        row = {"turn": t}
+        for k in SERIES:
+            row[k] = [sim[k], want[k]]
+            if k not in first and abs(sim[k] - want[k]) > 0.5:
+                first[k] = t
+        rows.append(row)
+    # Per-city production added at the end of each turn.
+    logged = {(q["turn"], q["city"].replace("LOC_CITY_NAME_", "")): q for q in queue}
+    city_rows, city_first = [], {}
+    for line in lines:
+        t = line["turn"]
+        for c in line["end_of_turn"]:
+            name = c["name"].upper().replace(" ", "_")
+            q = logged.get((t, name))
+            sim_added = c["production_yield"]
+            entry = {"turn": t, "city": name, "sim_producing": c["producing"], "sim_yield": sim_added,
+                     "log_item": q["item"] if q else None,
+                     "log_added": q["added"] if q else None, "log_overflow": q["overflow"] if q else None}
+            city_rows.append(entry)
+            if q and name not in city_first and abs(sim_added - (q["added"])) > 0.5:
+                city_first[name] = t
+    return {"turns": rows, "first_divergence": first, "cities": city_rows,
+            "city_first_divergence": city_first,
+            "events": [{"turn": l["turn"], "events": l["events"]} for l in lines if l["events"]]}
+
+
 # --------------------------------------------------------------------------- main
 
 def main(argv: list[str] | None = None) -> int:
@@ -543,7 +686,34 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--actions", type=Path, required=True)
     s.add_argument("--last-turn", type=int, default=30)
     s.add_argument("--out", type=Path)
+    c = sub.add_parser("script")
+    c.add_argument("--logs", type=Path, required=True)
+    c.add_argument("--saves", type=Path, required=True)
+    c.add_argument("--cache", type=Path, required=True)
+    c.add_argument("--actions", type=Path, required=True)
+    c.add_argument("--last-turn", type=int, default=30)
+    c.add_argument("--out", type=Path, required=True)
+    r = sub.add_parser("compare")
+    r.add_argument("--logs", type=Path, required=True)
+    r.add_argument("--replay", type=Path, required=True)
+    r.add_argument("--out", type=Path)
     args = parser.parse_args(argv)
+    if args.cmd == "compare":
+        out = compare(args.logs, args.replay)
+        if args.out:
+            args.out.write_text(json.dumps(out, indent=1), encoding="utf-8")
+        print("turn " + " ".join(f"{k[:6]:>11}" for k in SERIES))
+        for row in out["turns"]:
+            print(f"{row['turn']:>4} " + " ".join(f"{row[k][0]:>5.0f}/{row[k][1]:<5.0f}" for k in SERIES))
+        print("first divergence (sim vs log, > 0.5):", out["first_divergence"])
+        print("per-city production first divergence:", out["city_first_divergence"])
+        return 0
+    if args.cmd == "script":
+        data = json.loads(args.actions.read_text(encoding="utf-8"))
+        out = script(data, args.saves, args.cache, args.last_turn, args.logs)
+        args.out.write_text(json.dumps(out, indent=1), encoding="utf-8")
+        print(json.dumps({k: out[k] for k in ("players", "start_units", "districts")}))
+        return 0
     if args.cmd == "actions":
         data = actions(args.logs)
         args.out.write_text(json.dumps(data, indent=1), encoding="utf-8")

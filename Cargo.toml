@@ -83,6 +83,11 @@ path = "src/bin/odds_export.rs"
 required-features = ["developer-tools"]
 
 [[bin]]
+name = "owner_replay"
+path = "src/bin/owner_replay.rs"
+required-features = ["developer-tools"]
+
+[[bin]]
 name = "live_divergence"
 path = "src/bin/live_divergence.rs"
 required-features = ["developer-tools"]

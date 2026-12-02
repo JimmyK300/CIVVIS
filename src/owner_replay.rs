@@ -1,0 +1,334 @@
+//! A real Civilization VI game's board, laid onto a CIVVIS `Game` from a
+//! decoded save (`tools/civ6_save_map.py --out`), for open-loop replays.
+//!
+//! The mirror (`crate::mirror`) rebuilds a board from what ONE seat has seen,
+//! and on purpose hides the rest (unknown terrain, resources the seat cannot
+//! see, no cliffs: the host exports none). A save holds the whole map, so this
+//! loader writes every plot as it is: terrain, hills, feature, resource
+//! (whatever the player's techs), goody huts, continents, rivers and cliffs.
+//!
+//! Coordinates: the save is in Civ 6 offset coordinates (y grows north, odd
+//! rows shifted half a hex east); CIVVIS stores axial ones, converted with
+//! [`crate::hex::offset_to_axial`] exactly as the mirror does. Edge masks are
+//! in Civ 6's `DirectionTypes` order (0 NE, 1 E, 2 SE, 3 SW, 4 W, 5 NW); in
+//! CIVVIS's frame [`crate::hex::DIRS`] reads E, SE, SW, W, NW, NE, so Civ 6
+//! direction `d` is CIVVIS index `(d + 5) % 6`.
+
+use crate::game::{Game, GameOptions};
+use crate::mirror::{Resolved, Vocabulary};
+use crate::name::Name;
+use crate::Pos;
+use serde::Deserialize;
+use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct DecodedPlot {
+    pub x: i32,
+    pub y: i32,
+    pub terrain: Option<String>,
+    #[serde(default)]
+    pub feature: Option<String>,
+    #[serde(default)]
+    pub continent: Option<String>,
+    #[serde(default)]
+    pub resource: Option<String>,
+    #[serde(default)]
+    pub improvement: Option<String>,
+    #[serde(default)]
+    pub river_mask: u8,
+    #[serde(default)]
+    pub cliff_mask: u8,
+    #[serde(default)]
+    pub lake: bool,
+    #[serde(default)]
+    pub route: Option<u8>,
+    /// Owner player and owning city id (the save's own ids), on owned plots.
+    #[serde(default)]
+    pub owner: Option<usize>,
+    #[serde(default)]
+    pub city: Option<u64>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct DecodedCity {
+    pub id: u64,
+    pub x: i32,
+    pub y: i32,
+    pub population: i32,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub owner: Option<usize>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct DecodedMap {
+    pub width: i32,
+    pub height: i32,
+    pub plots: Vec<DecodedPlot>,
+    #[serde(default)]
+    pub cities: Vec<DecodedCity>,
+}
+
+/// Names the vocabulary could not place, by Civ 6 name and count. A silent
+/// `None` would look like a rules divergence later, so the caller reports it.
+#[derive(Debug, Default, Clone)]
+pub struct LoadReport {
+    pub misses: BTreeMap<String, usize>,
+    pub rivers_written: usize,
+    pub cliffs_written: usize,
+    pub cliffs_refused: usize,
+}
+
+/// Civ 6 neighbour of an offset plot across edge `d` (Civ 6 order), wrapping
+/// east-west like the game's cylinder maps.
+pub fn civ6_neighbour(x: i32, y: i32, d: usize, width: i32, height: i32) -> Option<(i32, i32)> {
+    let (dx, dy) = match d {
+        1 => (1, 0),
+        4 => (-1, 0),
+        _ => {
+            let dy = if d == 0 || d == 5 { 1 } else { -1 };
+            let west = d == 5 || d == 3;
+            let dx = if y & 1 == 1 {
+                if west {
+                    0
+                } else {
+                    1
+                }
+            } else if west {
+                -1
+            } else {
+                0
+            };
+            (dx, dy)
+        }
+    };
+    let ny = y + dy;
+    if !(0..height).contains(&ny) {
+        return None;
+    }
+    Some(((x + dx).rem_euclid(width), ny))
+}
+
+/// A blank game sized for the save: `players` majors, no city-states, no
+/// barbarians, every unit removed. The caller places what it needs.
+pub fn blank_game(options: GameOptions) -> Game {
+    let mut game = Game::new_with(options);
+    let ids: Vec<u32> = game.units.keys().copied().collect();
+    for id in ids {
+        game.remove_unit(id);
+    }
+    game
+}
+
+/// Write every decoded plot onto `game.map`.
+pub fn apply_decoded_map(game: &mut Game, map: &DecodedMap) -> LoadReport {
+    let vocab = Vocabulary::embedded();
+    let mut report = LoadReport::default();
+    let improvements: std::collections::BTreeSet<String> = game
+        .rules
+        .improvements
+        .keys()
+        .map(|n| n.as_str().to_string())
+        .collect();
+    let mut continents: Vec<&str> = map
+        .plots
+        .iter()
+        .filter_map(|p| p.continent.as_deref())
+        .collect();
+    continents.sort_unstable();
+    continents.dedup();
+    let miss = |report: &mut LoadReport, name: &str| {
+        *report.misses.entry(name.to_string()).or_default() += 1;
+    };
+    game.map.clear_rivers();
+    for plot in &map.plots {
+        let pos = crate::hex::offset_to_axial(plot.x, plot.y);
+        let Some(tile) = game.map.tiles.get_mut(&pos) else {
+            miss(&mut report, "<plot outside the CIVVIS map>");
+            continue;
+        };
+        let (terrain, hills) = match plot.terrain.as_deref().map(|t| vocab.terrain(t)) {
+            Some(Resolved::Known(value)) => value,
+            other => {
+                miss(&mut report, plot.terrain.as_deref().unwrap_or("<no terrain>"));
+                let _ = other;
+                (Name::new("unknown"), false)
+            }
+        };
+        tile.terrain = if plot.lake && matches!(terrain.as_str(), "coast" | "ocean") {
+            crate::name!("lake")
+        } else {
+            terrain
+        };
+        tile.hills = hills;
+        tile.feature = match plot.feature.as_deref() {
+            None => None,
+            Some(name) => match vocab.feature(name) {
+                Resolved::Known(value) => Some(value),
+                _ => {
+                    miss(&mut report, name);
+                    None
+                }
+            },
+        };
+        tile.resource = match plot.resource.as_deref() {
+            None => None,
+            Some(name) => match vocab.resource(name) {
+                Resolved::Known(value) => Some(value),
+                _ => {
+                    miss(&mut report, name);
+                    None
+                }
+            },
+        };
+        tile.improvement = plot.improvement.as_deref().and_then(|name| {
+            let short = name.strip_prefix("IMPROVEMENT_").unwrap_or(name).to_ascii_lowercase();
+            if improvements.contains(&short) {
+                Some(Name::new(&short))
+            } else {
+                *report.misses.entry(name.to_string()).or_default() += 1;
+                None
+            }
+        });
+        tile.improvement_owner = None;
+        tile.pillaged = false;
+        tile.district = None;
+        tile.district_foundation = None;
+        tile.wonder = None;
+        tile.owner_city = None;
+        tile.road = u8::from(plot.route.is_some());
+        tile.continent = plot
+            .continent
+            .as_deref()
+            .and_then(|c| continents.iter().position(|n| *n == c));
+        tile.cliff_edges = [false; 6];
+        tile.coastal_lowland = 0;
+        tile.flooded = false;
+        tile.submerged = false;
+        tile.drought = false;
+        tile.storm = None;
+        tile.fallout_until = 0;
+        tile.disaster_faith = 0.0;
+        tile.disaster_food = 0.0;
+        tile.disaster_production = 0.0;
+    }
+    // Edges after every terrain is down (cliffs need the water side).
+    for plot in &map.plots {
+        let pos = crate::hex::offset_to_axial(plot.x, plot.y);
+        for d in 0..6 {
+            let Some((nx, ny)) = civ6_neighbour(plot.x, plot.y, d, map.width, map.height) else {
+                continue;
+            };
+            let other = crate::hex::offset_to_axial(nx, ny);
+            if plot.river_mask >> d & 1 == 1 && game.map.set_river_edge(pos, other, true) {
+                report.rivers_written += 1;
+            }
+            if plot.cliff_mask >> d & 1 == 1 {
+                if game.map.set_cliff_edge(pos, other, true) {
+                    report.cliffs_written += 1;
+                } else {
+                    report.cliffs_refused += 1;
+                }
+            }
+        }
+    }
+    let camps: Vec<Pos> = game
+        .map
+        .tiles
+        .iter()
+        .filter(|(_, t)| t.improvement.as_deref() == Some("barbarian_camp"))
+        .map(|(p, _)| *p)
+        .collect();
+    game.barb_camps.clear();
+    for camp in camps {
+        game.barb_camps.insert(camp, game.turn);
+    }
+    report
+}
+
+/// Put `owner`'s cities from the save on the board as they stand: the plot,
+/// the population and exactly the plots the save says each city owns.
+/// Returns (save city id, CIVVIS city id) pairs.
+pub fn place_decoded_cities(game: &mut Game, map: &DecodedMap, owner: usize) -> Vec<(u64, u32)> {
+    let mut out = vec![];
+    for c in map.cities.iter().filter(|c| c.owner == Some(owner)) {
+        let pos = crate::hex::offset_to_axial(c.x, c.y);
+        let cid = game.place_city(owner, pos, c.name.clone());
+        out.push((c.id, cid));
+    }
+    for &(save_id, cid) in &out {
+        let previous = std::mem::take(&mut game.cities.get_mut(&cid).unwrap().owned_tiles);
+        for p in previous {
+            if let Some(t) = game.map.tiles.get_mut(&p) {
+                if t.owner_city == Some(cid) {
+                    t.owner_city = None;
+                }
+            }
+        }
+        let mut owned = vec![];
+        for plot in map.plots.iter().filter(|p| p.owner == Some(owner) && p.city == Some(save_id)) {
+            let pos = crate::hex::offset_to_axial(plot.x, plot.y);
+            if let Some(t) = game.map.tiles.get_mut(&pos) {
+                t.owner_city = Some(cid);
+                owned.push(pos);
+            }
+        }
+        let pop = map.cities.iter().find(|c| c.id == save_id && c.owner == Some(owner)).map(|c| c.population);
+        let city = game.cities.get_mut(&cid).unwrap();
+        city.owned_tiles = owned;
+        if let Some(pop) = pop {
+            city.pop = pop;
+        }
+    }
+    out
+}
+
+/// Place a unit of `kind` for `owner` at a Civ 6 offset plot.
+pub fn place_unit(game: &mut Game, kind: &str, owner: usize, x: i32, y: i32) -> u32 {
+    game.spawn_unit(kind, owner, crate::hex::offset_to_axial(x, y))
+}
+
+/// Move a unit to a Civ 6 offset plot without spending movement (an
+/// open-loop replay follows the logged positions; paths are not the target).
+pub fn teleport_unit(game: &mut Game, unit: u32, x: i32, y: i32) -> bool {
+    let pos = crate::hex::offset_to_axial(x, y);
+    if !game.units.contains_key(&unit) {
+        return false;
+    }
+    // Through the engine, so the occupancy index follows the unit.
+    game.relocate(unit, pos);
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn civ6_neighbours_follow_odd_rows_shifted_east() {
+        // Even row: NE is straight up, NW one column west.
+        assert_eq!(civ6_neighbour(10, 10, 0, 96, 60), Some((10, 11)));
+        assert_eq!(civ6_neighbour(10, 10, 5, 96, 60), Some((9, 11)));
+        // Odd row: NE one column east, NW straight up.
+        assert_eq!(civ6_neighbour(10, 11, 0, 96, 60), Some((11, 12)));
+        assert_eq!(civ6_neighbour(10, 11, 5, 96, 60), Some((10, 12)));
+        // East-west wrap and the poles.
+        assert_eq!(civ6_neighbour(95, 4, 1, 96, 60), Some((0, 4)));
+        assert_eq!(civ6_neighbour(3, 59, 0, 96, 60), None);
+    }
+
+    #[test]
+    fn civ6_and_civvis_directions_agree() {
+        // Civ 6 direction d is CIVVIS DIRS[(d + 5) % 6] for every plot parity.
+        for (x, y) in [(10, 10), (10, 11)] {
+            for d in 0..6 {
+                let (nx, ny) = civ6_neighbour(x, y, d, 96, 60).unwrap();
+                let a = crate::hex::offset_to_axial(x, y);
+                let b = crate::hex::offset_to_axial(nx, ny);
+                let k = (d + 5) % 6;
+                assert_eq!((a.0 + crate::hex::DIRS[k].0, a.1 + crate::hex::DIRS[k].1), b);
+            }
+        }
+    }
+}

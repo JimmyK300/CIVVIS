@@ -76,6 +76,7 @@ pub mod mirror;
 pub mod name;
 pub mod obs;
 pub mod odds;
+pub mod owner_replay;
 pub mod protocol;
 pub mod routes;
 // The oracle's only consumer is `experiments/closed/ablate.rs`, so it rides
