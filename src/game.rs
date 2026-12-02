@@ -6243,8 +6243,20 @@ impl Player {
             prophet_pending: false,
             era_score: 0,
             era_score_baseline: 0,
-            normal_age_threshold: 12,
-            golden_age_threshold: 26,
+            normal_age_threshold: Game::normal_age_threshold_for_speed(
+                GameSpeed::Standard,
+                0,
+                0,
+                0,
+                0,
+            ),
+            golden_age_threshold: Game::golden_age_threshold_for_speed(
+                GameSpeed::Standard,
+                0,
+                0,
+                0,
+                0,
+            ),
             dedications: BTreeSet::new(),
             dedication_choices: 0,
             era_triggers: BTreeMap::new(),
@@ -9756,7 +9768,9 @@ impl Game {
             barb_alerted_until: BTreeMap::new(),
             routes: Vec::new(),
             world_era: start_era,
-            world_era_since: 0,
+            // Games begin on turn 1 (`turn: 1`), and every subsequent era sets
+            // `world_era_since = self.turn`, so the opening era starts at 1.
+            world_era_since: 1,
             world_era_countdown_end: None,
             climate_phase: 0,
             meteor_strikes: 0,
@@ -9886,6 +9900,12 @@ impl Game {
         for (i, civ) in seated.iter().take(num_players).enumerate() {
             let mut player = Player::new(i, civ, false);
             player.team = teams.get(i).copied().flatten();
+            // Era thresholds are locked at the start of the era from the city
+            // count at that moment (0 cities at Turn 1 before founding).
+            player.normal_age_threshold =
+                Self::normal_age_threshold_for_speed(g.game_speed, g.world_era, 0, 0, 0);
+            player.golden_age_threshold =
+                Self::golden_age_threshold_for_speed(g.game_speed, g.world_era, 0, 0, 0);
             g.players.push(player);
         }
         for (i, pos) in spawns.iter().take(num_players).enumerate() {
@@ -13854,8 +13874,33 @@ impl Game {
     /// `_PER_ANARCHY`, `_PER_INCOMPLETE_ERA_TECH`/`_CIVIC`, `_PER_INCOMPLETE_OLD_TECH`/`_CIVIC`
     /// and `_PER_MISSING_AMENITY` all ship as 0, so there is nothing to model
     /// for them.
+    /// Era Score needed to avoid a Dark Age at `speed`.
+    ///
+    /// The Gathering Storm base (14) is scaled by `GameSpeed::slight_percent`
+    /// (Online 80%, Quick 90%, Standard 100%, Epic 110%, Marathon 120%) and
+    /// floored before the Ancient -3 shift, matching the repo's live Standard
+    /// (11/25) and Online (8/19) fixtures. The per-city (+1) and past-age
+    /// (-5 / +5) shifts are left unscaled because the fixtures only pin the
+    /// bases.
+    pub fn normal_age_threshold_for_speed(
+        speed: GameSpeed,
+        era: usize,
+        cities: i64,
+        past_dark: i64,
+        past_golden: i64,
+    ) -> i64 {
+        let base = (14 * speed.slight_percent() as i64) / 100;
+        base + if era == 0 { -3 } else { 0 } + cities - 5 * past_dark + 5 * past_golden
+    }
+
     fn normal_age_threshold(era: usize, cities: i64, past_dark: i64, past_golden: i64) -> i64 {
-        14 + if era == 0 { -3 } else { 0 } + cities - 5 * past_dark + 5 * past_golden
+        Self::normal_age_threshold_for_speed(
+            GameSpeed::Standard,
+            era,
+            cities,
+            past_dark,
+            past_golden,
+        )
     }
 
     /// Era minimum and maximum turn bounds for `speed`.
@@ -13863,8 +13908,9 @@ impl Game {
     /// At `GameSpeed::Online` both `ERA_MINIMUM_TURNS` (40) and
     /// `ERA_MAXIMUM_TURNS` (60) scale at the 50% Online factor (20 and 30
     /// turns). This 50% Online scaling is inferred from one real Online game's
-    /// world-era dates (turns 31, 51, 71: 1 + 30 then +20, +20), not from a
-    /// shipped rules source. All other speeds remain on `GameSpeed::scale_turns`.
+    /// world-era dates (turns 31, 51, 71: 1 + 30 then +20, +20) and confirmed
+    /// by the owner (2026-12-02). All other speeds remain on
+    /// `GameSpeed::scale_turns`.
     pub(crate) fn era_turn_bounds(speed: GameSpeed) -> (u32, u32) {
         match speed {
             GameSpeed::Online => (
@@ -13937,7 +13983,8 @@ impl Game {
             let normal = if player.normal_age_threshold > 0 {
                 player.normal_age_threshold
             } else {
-                Self::normal_age_threshold(
+                Self::normal_age_threshold_for_speed(
+                    self.game_speed,
                     previous_world_era,
                     cities,
                     player.past_dark_ages,
@@ -13947,7 +13994,8 @@ impl Game {
             let golden = if player.golden_age_threshold > normal {
                 player.golden_age_threshold
             } else {
-                Self::golden_age_threshold(
+                Self::golden_age_threshold_for_speed(
+                    self.game_speed,
                     previous_world_era,
                     cities,
                     player.past_dark_ages,
@@ -13982,13 +14030,15 @@ impl Game {
                 "golden" | "heroic" => player.past_golden_ages += 1,
                 _ => {}
             }
-            player.normal_age_threshold = Self::normal_age_threshold(
+            player.normal_age_threshold = Self::normal_age_threshold_for_speed(
+                self.game_speed,
                 era,
                 cities,
                 player.past_dark_ages,
                 player.past_golden_ages,
             );
-            player.golden_age_threshold = Self::golden_age_threshold(
+            player.golden_age_threshold = Self::golden_age_threshold_for_speed(
+                self.game_speed,
                 era,
                 cities,
                 player.past_dark_ages,

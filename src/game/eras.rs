@@ -435,13 +435,36 @@ impl Game {
         Ok(())
     }
 
+    /// Era Score needed for a Golden/Heroic Age at `speed`.
+    ///
+    /// The Gathering Storm base (28) is scaled by `GameSpeed::slight_percent`
+    /// and floored before the Ancient -3 shift; per-city (+1) and past-age
+    /// (-5 / +5) shifts are left unscaled because the repo's live fixtures
+    /// only pin the bases.
+    pub fn golden_age_threshold_for_speed(
+        speed: crate::setup::GameSpeed,
+        era: usize,
+        cities: i64,
+        past_dark: i64,
+        past_golden: i64,
+    ) -> i64 {
+        let base = (28 * speed.slight_percent() as i64) / 100;
+        base + if era == 0 { -3 } else { 0 } + cities - 5 * past_dark + 5 * past_golden
+    }
+
     pub(super) fn golden_age_threshold(
         era: usize,
         cities: i64,
         past_dark: i64,
         past_golden: i64,
     ) -> i64 {
-        28 + if era == 0 { -3 } else { 0 } + cities - 5 * past_dark + 5 * past_golden
+        Self::golden_age_threshold_for_speed(
+            crate::setup::GameSpeed::Standard,
+            era,
+            cities,
+            past_dark,
+            past_golden,
+        )
     }
 
     /// The era a wonder belongs to: the era of its unlocking node.

@@ -1804,6 +1804,21 @@ impl GameSpeed {
         }
     }
 
+    /// Percentage a slightly speed-scaled value uses (`SCALING_SLIGHT`):
+    /// Online 80, Quick 90, Standard 100, Epic 110, Marathon 120.
+    /// Used to scale Gathering Storm's 14/28 age-threshold bases (floored
+    /// before the Ancient -3 shift), pinned by the repo's live Standard
+    /// (11/25) and Online (8/19) fixtures.
+    pub const fn slight_percent(self) -> u32 {
+        match self {
+            Self::Online => 80,
+            Self::Quick => 90,
+            Self::Standard => 100,
+            Self::Epic => 110,
+            Self::Marathon => 120,
+        }
+    }
+
     /// Turns a duration of `standard` Standard-speed turns lasts at this
     /// speed. `GameSpeed_Durations` spells out every duration the shipped
     /// rules actually use and does not always agree with the multiplier -- 30

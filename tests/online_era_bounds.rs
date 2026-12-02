@@ -1,4 +1,4 @@
-use civvis::game::{Action, Game};
+use civvis::game::{Action, Game, GameOptions};
 use civvis::setup::GameSpeed;
 
 fn advance_to_turn(game: &mut Game, target_turn: u32) {
@@ -17,13 +17,14 @@ fn online_speed_era_bounds_are_20_and_30_while_other_speeds_stay_unchanged() {
     // NEXT_ERA_COUNTDOWN_TURNS (10) remains on GameSpeed::scale_turns -> 8 on Online.
     assert_eq!(GameSpeed::Online.scale_turns(10), 8);
 
-    // Online maximum = 30: starting at turn 1 with no techs unlocked arms the
-    // 8-turn countdown on turn 23 for turn 31, stays Ancient on turn 30, and
-    // enters Classical on turn 31 (1 + 30).
-    let mut max_game = Game::new_full(2, 30, 18, 515, 300, 0, false);
-    max_game.game_speed = GameSpeed::Online;
-    max_game.world_era = 0;
-    max_game.world_era_since = 1;
+    // Fresh Online game begins on turn 1 with `world_era_since == 1` (not 0),
+    // so an untriggered Ancient era arms the 8-turn countdown on turn 23 for
+    // turn 31, stays Ancient on turn 30, and enters Classical on turn 31.
+    let mut opts = GameOptions::new(2, 30, 18, 515, 300, 0);
+    opts.speed = "online".to_string();
+    let mut max_game = Game::new_with(opts);
+    assert_eq!(max_game.turn, 1);
+    assert_eq!(max_game.world_era_since, 1);
     advance_to_turn(&mut max_game, 23);
     assert_eq!(max_game.world_era_countdown_end, Some(31));
     advance_to_turn(&mut max_game, 30);
@@ -32,25 +33,28 @@ fn online_speed_era_bounds_are_20_and_30_while_other_speeds_stay_unchanged() {
     assert_eq!(max_game.world_era, 1, "30 turns into Online era hits maximum");
     assert_eq!(max_game.world_era_since, 31);
 
-    // Online minimum = 20: with the field median ahead, an era started at turn
-    // 31 arms the countdown for turn 51, stays Classical on turn 50, and enters
-    // Medieval on turn 51 (31 + 20).
-    let mut min_game = Game::new_full(2, 30, 18, 515, 300, 0, false);
-    min_game.game_speed = GameSpeed::Online;
-    min_game.world_era = 1;
-    min_game.world_era_since = 31;
+    // Online minimum = 20: with the field median ahead, eras started at turn 31
+    // and 51 hold open on turns 50 and 70 and turn over on turns 51 and 71.
     for pid in 0..2 {
-        min_game.players[pid]
+        max_game.players[pid]
             .techs
             .insert("telecommunications".into());
     }
-    advance_to_turn(&mut min_game, 43);
-    assert_eq!(min_game.world_era_countdown_end, Some(51));
-    advance_to_turn(&mut min_game, 50);
-    assert_eq!(min_game.world_era, 1, "19 turns into Online era is too early");
-    advance_to_turn(&mut min_game, 51);
-    assert_eq!(min_game.world_era, 2, "20 turns into Online era hits minimum");
-    assert_eq!(min_game.world_era_since, 51);
+    advance_to_turn(&mut max_game, 43);
+    assert_eq!(max_game.world_era_countdown_end, Some(51));
+    advance_to_turn(&mut max_game, 50);
+    assert_eq!(max_game.world_era, 1, "19 turns into Online era is too early");
+    advance_to_turn(&mut max_game, 51);
+    assert_eq!(max_game.world_era, 2, "20 turns into Online era hits minimum");
+    assert_eq!(max_game.world_era_since, 51);
+
+    advance_to_turn(&mut max_game, 63);
+    assert_eq!(max_game.world_era_countdown_end, Some(71));
+    advance_to_turn(&mut max_game, 70);
+    assert_eq!(max_game.world_era, 2);
+    advance_to_turn(&mut max_game, 71);
+    assert_eq!(max_game.world_era, 3);
+    assert_eq!(max_game.world_era_since, 71);
 
     // All other speeds stay unchanged on GameSpeed::scale_turns(40) / (60).
     for (speed, min_turns, max_turns) in [
@@ -85,4 +89,55 @@ fn online_speed_era_bounds_are_20_and_30_while_other_speeds_stay_unchanged() {
         advance_to_turn(&mut g_max, max_turns);
         assert_eq!(g_max.world_era, 1, "{speed:?} max should enter era 1");
     }
+}
+
+#[test]
+fn age_thresholds_scale_by_speed_slight_multiplier_and_lock_at_era_start() {
+    // Pin the two live Gathering Storm fixtures (0 cities at Turn 1):
+    // - data/fixtures/player_transfer/isolated_movement_20260910.jsonl (Online): 8 / 19
+    // - data/fixtures/capital_frost/snow_start_20261104T054226Z.jsonl (Standard): 11 / 25
+    let mut online_opts = GameOptions::new(2, 30, 18, 515, 300, 0);
+    online_opts.speed = "online".to_string();
+    let mut online = Game::new_with(online_opts);
+    assert_eq!(online.players[0].normal_age_threshold, 8);
+    assert_eq!(online.players[0].golden_age_threshold, 19);
+
+    let mut std_opts = GameOptions::new(2, 30, 18, 515, 300, 0);
+    std_opts.speed = "standard".to_string();
+    let standard = Game::new_with(std_opts);
+    assert_eq!(standard.players[0].normal_age_threshold, 11);
+    assert_eq!(standard.players[0].golden_age_threshold, 25);
+
+    // Pin all five speeds' slight-scaled Ancient bases (0 cities, floored before -3).
+    assert_eq!(Game::normal_age_threshold_for_speed(GameSpeed::Online, 0, 0, 0, 0), 8);
+    assert_eq!(Game::golden_age_threshold_for_speed(GameSpeed::Online, 0, 0, 0, 0), 19);
+    assert_eq!(Game::normal_age_threshold_for_speed(GameSpeed::Quick, 0, 0, 0, 0), 9);
+    assert_eq!(Game::golden_age_threshold_for_speed(GameSpeed::Quick, 0, 0, 0, 0), 22);
+    assert_eq!(Game::normal_age_threshold_for_speed(GameSpeed::Standard, 0, 0, 0, 0), 11);
+    assert_eq!(Game::golden_age_threshold_for_speed(GameSpeed::Standard, 0, 0, 0, 0), 25);
+    assert_eq!(Game::normal_age_threshold_for_speed(GameSpeed::Epic, 0, 0, 0, 0), 12);
+    assert_eq!(Game::golden_age_threshold_for_speed(GameSpeed::Epic, 0, 0, 0, 0), 27);
+    assert_eq!(Game::normal_age_threshold_for_speed(GameSpeed::Marathon, 0, 0, 0, 0), 13);
+    assert_eq!(Game::golden_age_threshold_for_speed(GameSpeed::Marathon, 0, 0, 0, 0), 30);
+
+    // Founding the capital on Turn 1 must NOT change the locked Ancient thresholds,
+    // and scoring 19 at Online yields a Classical Golden Age, locking the Classical
+    // thresholds from the era-start city count (1 city + 1 past Golden Age: 11+1+5=17, 22+1+5=28).
+    online.current = 0;
+    let settler = online
+        .player_unit_ids(0)
+        .into_iter()
+        .find(|uid| online.units[uid].kind == "settler")
+        .unwrap();
+    online.apply(0, &Action::FoundCity { unit: settler }).unwrap();
+    assert_eq!(online.players[0].normal_age_threshold, 8);
+    assert_eq!(online.players[0].golden_age_threshold, 19);
+
+    online.players[0].era_score = 19;
+    advance_to_turn(&mut online, 23);
+    advance_to_turn(&mut online, 31);
+    assert_eq!(online.world_era, 1);
+    assert_eq!(online.players[0].age, "golden");
+    assert_eq!(online.players[0].normal_age_threshold, 17);
+    assert_eq!(online.players[0].golden_age_threshold, 28);
 }
