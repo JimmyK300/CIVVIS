@@ -87,6 +87,20 @@ struct Script {
     /// names (`pen_brush_and_voice`).
     #[serde(default)]
     dedications: Vec<String>,
+    /// How often the log gives each moment in this game: a "first in the
+    /// world" moment (and "largest civilization by margin") the replay's
+    /// passive rivals hand out is kept only up to this count, and otherwise
+    /// becomes the ordinary moment.
+    #[serde(default)]
+    log_moment_counts: Option<BTreeMap<String, i64>>,
+    /// The order the saves gained techs and civics in (`TECH_*`, `CIVIC_*`):
+    /// the owner's research decisions. When given, each turn researches the
+    /// first one the replay does not know yet; the logged command is the
+    /// fallback.
+    #[serde(default)]
+    tech_order: Vec<String>,
+    #[serde(default)]
+    civic_order: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -186,6 +200,11 @@ struct TurnScript {
     /// a hut's Eureka or Inspiration is logged nowhere).
     #[serde(default)]
     goody_huts_unexplained: i64,
+    /// Historic moments the log shows this turn that the replay's passive
+    /// world cannot produce (goody huts, meetings, natural wonders sighted,
+    /// barbarian camps, suzerains, kills, great people): awarded as logged.
+    #[serde(default)]
+    moments: Vec<String>,
     /// Techs and civics the next save has that this turn's save lacks
     /// (`TECH_*` / `CIVIC_*`): finished at the end of this turn in the real game.
     #[serde(default)]
@@ -786,6 +805,60 @@ fn do_improve(game: &mut Game, imp: &Improve, events: &mut Vec<Value>) -> Option
     None
 }
 
+/// A guess at why the engine refused to produce `it` in `cid` (the engine
+/// says only "cannot produce that"): a missing tech or civic, a district plot
+/// the city does not own or that is taken, a missing district for a building.
+fn refusal_reason(game: &Game, cid: u32, it: &Item) -> String {
+    let p = &game.players[0];
+    let need = |tech: &Option<Name>, civic: &Option<Name>| -> Option<String> {
+        if let Some(t) = tech { if !p.techs.contains(t) { return Some(format!("tech {t} not known")); } }
+        if let Some(c) = civic { if !p.civics.contains(c) { return Some(format!("civic {c} not known")); } }
+        None
+    };
+    match it {
+        Item::District { district, pos } => {
+            let spec = &game.rules.districts[district];
+            if let Some(w) = need(&spec.tech, &spec.civic) { return w; }
+            let tile = game.map.tiles.get(pos);
+            if tile.and_then(|t| t.owner_city) != Some(cid) { return "plot not the city's".into(); }
+            if tile.is_some_and(|t| t.district.is_some() || t.wonder.is_some()) { return "plot taken".into(); }
+            if game.cities[&cid].districts.contains_key(district) { return "city already has it".into(); }
+            "district other".into()
+        }
+        Item::Building { building } => {
+            let spec = &game.rules.buildings[building];
+            if let Some(w) = need(&spec.tech, &spec.civic) { return w; }
+            if let Some(d) = &spec.district {
+                if !game.cities[&cid].districts.contains_key(d) { return format!("no {d} district"); }
+            }
+            "building other".into()
+        }
+        Item::Wonder { wonder, pos } => {
+            if game.map.tiles.get(pos).and_then(|t| t.owner_city) != Some(cid) { return format!("wonder {wonder}: plot not the city's"); }
+            format!("wonder {wonder} other")
+        }
+        Item::Unit { unit } => {
+            let spec = &game.rules.units[unit];
+            if let Some(t) = &spec.tech { if !p.techs.contains(t) { return format!("tech {t} not known"); } }
+            "unit other".into()
+        }
+        _ => "other".into(),
+    }
+}
+
+/// A Civ 6 tech or civic name (`TECH_THE_WHEEL`) as this ruleset's node
+/// (`wheel`), through the mirror's vocabulary; the lower-cased tail when the
+/// vocabulary has no entry.
+fn tree_node(game: &Game, civ6: &str, tech: bool) -> String {
+    use civvis::mirror::civvis_node_name;
+    let (prefix, found) = if tech {
+        ("TECH_", civvis_node_name(&game.rules.techs, civ6, "TECH_"))
+    } else {
+        ("CIVIC_", civvis_node_name(&game.rules.civics, civ6, "CIVIC_"))
+    };
+    found.unwrap_or_else(|| short(civ6, prefix))
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(mods) = arg(&args, "--mods") {
@@ -1002,6 +1075,8 @@ fn main() {
     let mut forced_total = (0usize, 0usize);
     let mut sync = Sync::default();
     let mut pending_improve: Vec<Improve> = vec![];
+    let mut pending_government: Option<String> = None;
+    let mut want_policies: Vec<Name> = vec![];
     let force_age = args.iter().any(|a| a == "--force-age");
     let defer_improvements = args.iter().any(|a| a == "--defer-improvements");
     while game.turn <= turns {
@@ -1037,6 +1112,36 @@ fn main() {
         for imp in std::mem::take(&mut pending_improve) {
             let _ = do_improve(&mut game, &imp, &mut events);
             sync.count("improvement_deferred");
+        }
+        // Moments the passive world hands out that the real game did not.
+        if let Some(allowed) = &script.log_moment_counts {
+            let held: Vec<(String, i64)> = game.players[0]
+                .counters
+                .iter()
+                .filter_map(|(k, v)| k.strip_prefix("historic_moment_awards:").map(|m| (m.to_string(), *v)))
+                .filter(|(m, _)| m.ends_with("_IN_WORLD") || m == "MOMENT_CITY_BUILT_BECAME_LARGEST_CIV_BY_MARGIN")
+                .collect();
+            for (m, n) in held {
+                let excess = n - allowed.get(&m).copied().unwrap_or(0);
+                for _ in 0..excess.max(0) {
+                    if !game.retract_historic_moment(0, &m) {
+                        break;
+                    }
+                    let ordinary = [m.replace("_FIRST_IN_WORLD", "_FIRST"), m.replace("_FIRST_IN_WORLD", ""), m.replace("_IN_WORLD", "")]
+                        .into_iter()
+                        .find(|o| *o != m && game.rules.historic_moments.contains_key(o.as_str()));
+                    if let Some(o) = &ordinary {
+                        game.award_logged_historic_moment(0, o);
+                    }
+                    sync.count("moment_world_first_retracted");
+                    events.push(json!({"sync": "moment_retracted", "moment": m, "replaced_by": ordinary}));
+                }
+            }
+        }
+        for m in &ts.moments {
+            let ok = game.award_logged_historic_moment(0, m);
+            sync.count(if ok { "moment_from_log" } else { "moment_from_log_refused" });
+            events.push(json!({"sync": "moment", "moment": m, "ok": ok}));
         }
         // Phase 10 sync: the human's decisions from the save at this turn's start.
         let envoys_synced = match &ts.city_states {
@@ -1085,28 +1190,37 @@ fn main() {
         // Government and cards scheduled for this turn are in force from its
         // start: a change made during turn c is already in the logged
         // start-of-turn stats of turn c + 1, which is where the script puts it.
+        // A refused government change (the replay's civic not in yet) stays
+        // pending and is tried again each turn.
         if let Some(gov) = &ts.government {
-            let r = game.apply(0, &Action::Government { government: Name::new(&short(gov, "GOVERNMENT_")) });
-            events.push(json!({"government": gov, "ok": r.is_ok()}));
+            pending_government = Some(gov.clone());
+        }
+        if let Some(gov) = pending_government.clone() {
+            let r = game.apply(0, &Action::Government { government: Name::new(&short(&gov, "GOVERNMENT_")) });
+            if r.is_ok() || game.players[0].government.as_deref() == Some(short(&gov, "GOVERNMENT_").as_str()) {
+                pending_government = None;
+            }
+            events.push(json!({"government": gov, "ok": r.is_ok(), "err": r.err().map(|e| format!("{e:?}"))}));
         }
         // A turn's `policies` is the whole card set in force from then on:
         // cards no longer listed are unslotted first (a swap such as
-        // Colonization for Urban Planning), cards already slotted stay.
+        // Colonization for Urban Planning), cards already slotted stay. The
+        // set is remembered, and cards refused (no slot yet, the government
+        // still pending) are tried again every turn.
         if !ts.policies.is_empty() {
-            let want: Vec<Name> = ts.policies.iter().map(|p| Name::new(&short(p, "POLICY_"))).collect();
-            let gone: Vec<Name> = game.players[0].policies.iter().copied().filter(|p| !want.contains(p)).collect();
+            want_policies = ts.policies.iter().map(|p| Name::new(&short(p, "POLICY_"))).collect();
+            let gone: Vec<Name> = game.players[0].policies.iter().copied().filter(|p| !want_policies.contains(p)).collect();
             for policy in gone {
                 let r = game.apply(0, &Action::UnslotPolicy { policy });
                 events.push(json!({"unslot": policy.as_str(), "ok": r.is_ok(), "err": r.err().map(|e| format!("{e:?}"))}));
             }
         }
-        for policy in &ts.policies {
-            let name = Name::new(&short(policy, "POLICY_"));
+        for name in want_policies.clone() {
             if game.players[0].policies.contains(&name) {
                 continue;
             }
             let r = game.apply(0, &Action::SlotPolicy { policy: name });
-            events.push(json!({"policy": policy, "ok": r.is_ok(), "err": r.err().map(|e| format!("{e:?}"))}));
+            events.push(json!({"policy": name.as_str(), "ok": r.is_ok(), "err": r.err().map(|e| format!("{e:?}"))}));
         }
         let start = snapshot(&game);
         // Foundings: any settler of ours, moved to the logged plot.
@@ -1157,10 +1271,25 @@ fn main() {
         // civic, Code of Laws, is never sent as a command).
 
         if let Some(tech) = &ts.research {
-            want_tech = Some(short(tech, "TECH_"));
+            want_tech = Some(tree_node(&game, tech, true));
         }
         if let Some(civic) = &ts.civic {
-            want_civic = Some(short(civic, "CIVIC_"));
+            want_civic = Some(tree_node(&game, civic, false));
+        }
+        // The saves' order wins over the logged command (a RESEARCH command
+        // carries a queued path; its first node is not always the next one
+        // the save gains).
+        let next_in = |order: &[String], _prefix: &str, known: &std::collections::BTreeSet<Name>, tech: bool, game: &Game| {
+            order.iter().map(|n| tree_node(game, n, tech)).find(|n| {
+                let ok = if tech { game.rules.techs.contains_key(n.as_str()) } else { game.rules.civics.contains_key(n.as_str()) };
+                ok && !known.contains(&Name::new(n))
+            })
+        };
+        if let Some(n) = next_in(&script.tech_order, "TECH_", &game.players[0].techs.iter().copied().collect(), true, &game) {
+            want_tech = Some(n);
+        }
+        if let Some(n) = next_in(&script.civic_order, "CIVIC_", &game.players[0].civics.iter().copied().collect(), false, &game) {
+            want_civic = Some(n);
         }
         // A switch away from a node under way keeps that node's progress
         // (Civ 6 banks every node; the engine does so only for mirrored
@@ -1171,10 +1300,8 @@ fn main() {
         if sync.hut_credit > 0 {
             let (sci, cul) = game.player_turn_science_and_culture(0);
             for node in &ts.completes {
-                let (name, tech) = match node.strip_prefix("TECH_") {
-                    Some(_) => (short(node, "TECH_"), true),
-                    None => (short(node, "CIVIC_"), false),
-                };
+                let tech = node.starts_with("TECH_");
+                let name = tree_node(&game, node, tech);
                 let p = &game.players[0];
                 let current = if tech { p.research.as_deref() } else { p.civic.as_deref() };
                 if current != Some(name.as_str()) || sync.hut_credit == 0 {
@@ -1267,18 +1394,17 @@ fn main() {
                     let current = game.cities[&cid].queue.first().map(item_key);
                     if current.as_deref() != Some(item_key(&it).as_str()) {
                         let r = game.apply(0, &Action::Produce { city: cid, item: it.clone() });
+                        let why = if r.is_err() { refusal_reason(&game, cid, &it) } else { String::new() };
                         events.push(json!({"produce": p.item, "city": p.city, "ok": r.is_ok(),
-                                           "err": r.err().map(|e| format!("{e:?}"))}));
+                                           "err": r.err().map(|e| format!("{e:?}")), "why": why}));
                     }
                 }
                 Err(why) => events.push(json!({"produce": p.item, "city": p.city, "error": why})),
             }
         }
         for b in &ts.boosts {
-            let (name, techs) = match b.strip_prefix("TECH_") {
-                Some(_) => (short(b, "TECH_"), true),
-                None => (short(b, "CIVIC_"), false),
-            };
+            let techs = b.starts_with("TECH_");
+            let name = tree_node(&game, b, techs);
             let paid = game.grant_logged_boost(0, &name, techs);
             sync.count(if paid { "boost_from_log" } else { "boost_already_paid" });
             events.push(json!({"sync": "boost", "node": name, "paid": paid}));
