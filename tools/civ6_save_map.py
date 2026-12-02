@@ -1,31 +1,53 @@
-"""Read the map out of a Civilization VI ``.Civ6Save`` without the game.
+"""Read the map and the cities out of a Civilization VI ``.Civ6Save`` without the game.
 
 A save is a ``CIV6`` header followed by zlib streams. The game state is one
 stream split into 64 KiB chunks, each preceded by a 4-byte little-endian
 length (65536 for every chunk but the last). Inside it, the plots are a count
 (width x height, uint32) followed by one variable-length record per plot in
-row-major order (index = y * width + x).
+row-major order (index = y * width + x; y grows north, odd rows are shifted
+half a hex east, as in the game's own ``Map.GetPlot``).
 
-Record fields decoded so far (offsets from the record start):
+Plot record (offsets from the record start; "verified" means checked on the
+owner's second game, 30 consecutive autosaves, 2026-12-02):
 
-  12  terrain type hash      16  feature hash (0xFFFFFFFF = none)
-  22  continent hash         27  resource hash   31  resource count (byte)
-  33  improvement hash       42-44  probable river edges (255 = none)
+  12  terrain hash                         verified (unit positions, below)
+  16  feature hash (0xFFFFFFFF none)       verified (city founding clears woods)
+  22  continent hash
+  27  resource hash      31  resource count
+  33  improvement hash   37  pillaged?     verified (mines/pastures appear on
+                                           the turn after the builder order)
+  38  route type (255 none)                roads appear along trade routes
+  40  appeal (signed byte)
+  42-44  river flow on the plot's E, SE, SW edges (255 none)
+  45  number of river edges
+  46  river edge mask, bit i = direction i in the game's DirectionTypes
+      order (0 NE, 1 E, 2 SE, 3 SW, 4 W, 5 NW)   verified: 100% of the 1,376
+      river edges on the T1 map are mirrored by the neighbour across them
+  47  cliff edge mask, same bit order          verified: 110/110 mirrored,
+      every one between hills and coast
+  48  bits 5/6/7: the river edges this plot owns (SW/E/SE); bit 2 a route
+  49  bit 5 impassable (mountains, ice, some wonders), bit 6 owned
+  51  uint32 n; if n > 0 another uint32 n and n 20-byte entries follow
+  then, on owned plots, a 17-byte block: uint32 owning city id, uint32 city
+      id, two uint16, uint8 owner player, uint32 wonder/building hash
+                                           verified: per-player city counts
+                                           and populations from the city
+                                           records match Player_Stats.csv
+
+City record: ``0x33 | id | x | y | 12 bytes | 0xFFFFFFFF | id | population``
+(uint32 each) followed within 3 KB by the city's ``LOC_CITY_NAME_*`` key.
+Verified: all 22 players' city count and total population at turn 29 equal
+the game's own Player_Stats.csv; see ``tools/civ6_owner_game.py state``.
 
 Hashes are the ``Types.Hash`` values of the game's compiled database, so a
-copy of ``DebugGameplay.sqlite`` turns them into names. Records are 55 bytes
-plus optional blocks (79, 99, ... bytes); the next record is found by the
-next terrain hash, which is how all 5760 plots of a Large map parse.
-
-Validated (2026-12-02) on the owner's second game, ``AutoSave_0001``: of
-11486 land-unit positions logged in that game's ``AStar_GC.log``, 98% fall on
-passable land at ``y * 96 + x`` (50% with column-major order). Rivers,
-cliffs and the flag bytes 45-51 are not confirmed. Units, cities and players
-are in the same stream and not decoded.
+copy of ``DebugGameplay.sqlite`` turns them into names.
 
 Usage:
   python tools/civ6_save_map.py SAVE.Civ6Save --cache DebugGameplay.sqlite \
-      [--width 96 --height 60] [--out map.json]
+      [--out map.json] [--tiles-chunk tiles.json] [--turn N]
+
+``--tiles-chunk`` writes the map in the CIVVIS mirror's ``tiles`` export
+format (every plot revealed), which ``src/mirror`` turns into a playable board.
 
 Never run it on a file inside the game's own folders: copy the save first.
 """
@@ -43,6 +65,8 @@ import zlib
 from pathlib import Path
 
 NONE = 0xFFFFFFFF
+# Civ 6 DirectionTypes order.
+DIRECTIONS = ("NE", "E", "SE", "SW", "W", "NW")
 
 
 def game_state(data: bytes) -> bytes:
@@ -78,7 +102,37 @@ def u32(blob: bytes, offset: int) -> int:
     return struct.unpack("<I", blob[offset:offset + 4])[0]
 
 
-def plots(blob: bytes, names: dict[int, tuple[str, str]], width: int, height: int) -> list[dict]:
+def neighbour(x: int, y: int, direction: int, width: int, height: int) -> tuple[int, int] | None:
+    """The plot across edge ``direction`` (Civ 6 order), wrapping east-west."""
+    if direction == 1:
+        return (x + 1) % width, y
+    if direction == 4:
+        return (x - 1) % width, y
+    dy = 1 if direction in (0, 5) else -1
+    if y % 2:
+        dx = 0 if direction in (5, 3) else 1
+    else:
+        dx = -1 if direction in (5, 3) else 0
+    ny = y + dy
+    if not 0 <= ny < height:
+        return None
+    return (x + dx) % width, ny
+
+
+def _record_length(blob: bytes, offset: int, kind) -> int | None:
+    """Length of the plot record at ``offset``, from its own count fields."""
+    n = u32(blob, offset + 51)
+    length = 55 if n == 0 else 59 + 20 * n
+    for candidate in (length, length + 17):
+        terrain = u32(blob, offset + candidate + 12)
+        feature = u32(blob, offset + candidate + 16)
+        if kind(terrain) == "KIND_TERRAIN" and (feature == NONE or kind(feature) == "KIND_FEATURE"):
+            return candidate
+    return None
+
+
+def raw_plots(blob: bytes, names: dict[int, tuple[str, str]], width: int, height: int):
+    """(offset, record bytes) for every plot, in index order."""
     count = width * height
     kind = lambda value: names.get(value, (None, None))[1]  # noqa: E731
     start = None
@@ -91,34 +145,131 @@ def plots(blob: bytes, names: dict[int, tuple[str, str]], width: int, height: in
         raise ValueError(f"no {count}-plot array found")
     out, offset = [], start
     for index in range(count):
-        length = None
         if index == count - 1:
-            length = 55
+            n = u32(blob, offset + 51)
+            length = 55 if n == 0 else 59 + 20 * n
+            owned = blob[offset + 49] & 0x40
+            length += 17 if owned else 0
         else:
-            for trial in range(55, 400):
-                terrain = u32(blob, offset + trial + 12)
-                feature = u32(blob, offset + trial + 16)
-                if kind(terrain) == "KIND_TERRAIN" and (
-                        feature == NONE or kind(feature) == "KIND_FEATURE"):
-                    length = trial
-                    break
-        if length is None:
-            raise ValueError(f"cannot find the record after plot {index} at {offset}")
-        name = lambda value: None if value == NONE else names.get(value, (hex(value),))[0]  # noqa: E731
-        out.append({
-            "x": index % width, "y": index // width,
-            "terrain": name(u32(blob, offset + 12)),
-            "feature": name(u32(blob, offset + 16)),
-            "continent": name(u32(blob, offset + 22)),
-            "resource": name(u32(blob, offset + 27)),
-            "resource_count": blob[offset + 31],
-            "improvement": name(u32(blob, offset + 33)),
-            "river_edges_probable": [b for b in blob[offset + 42:offset + 45] if b != 255],
-            "flags_45_51": list(blob[offset + 45:offset + 52]),
-            "record_bytes": length,
-        })
+            length = _record_length(blob, offset, kind)
+            if length is None:
+                raise ValueError(f"cannot find the record after plot {index} at {offset}")
+        out.append((offset, blob[offset:offset + length]))
         offset += length
     return out
+
+
+def plots(blob: bytes, names: dict[int, tuple[str, str]], width: int = 96, height: int = 60) -> list[dict]:
+    def name(value: int):
+        return None if value == NONE else names.get(value, (hex(value),))[0]
+
+    out = []
+    for index, (_, rec) in enumerate(raw_plots(blob, names, width, height)):
+        n = u32(rec, 51)
+        tail = rec[(55 if n == 0 else 59 + 20 * n):]
+        owner = city = wonder = None
+        if len(tail) == 17:
+            city = u32(tail, 0)
+            owner = tail[12]
+            hashed = u32(tail, 13)
+            wonder = None if hashed == NONE else name(hashed)
+        out.append({
+            "x": index % width, "y": index // width,
+            "terrain": name(u32(rec, 12)),
+            "feature": name(u32(rec, 16)),
+            "continent": name(u32(rec, 22)),
+            "resource": name(u32(rec, 27)),
+            "resource_count": rec[31],
+            "improvement": name(u32(rec, 33)),
+            "route": None if rec[38] == 255 else rec[38],
+            "appeal": struct.unpack("<b", rec[40:41])[0],
+            "river_mask": rec[46],
+            "cliff_mask": rec[47],
+            "impassable": bool(rec[49] & 0x20),
+            "owner": owner,
+            "city": city,
+            "wonder": wonder,
+            "record_bytes": len(rec),
+        })
+    mark_lakes(out, width, height)
+    return out
+
+
+def is_water(plot: dict) -> bool:
+    return plot["terrain"] in ("TERRAIN_COAST", "TERRAIN_OCEAN")
+
+
+def mark_lakes(tiles: list[dict], width: int, height: int) -> None:
+    """A lake is a connected body of water with no ocean tile in it."""
+    seen = set()
+    for start, plot in enumerate(tiles):
+        plot.setdefault("lake", False)
+        if start in seen or not is_water(plot):
+            continue
+        body, stack = [], [start]
+        seen.add(start)
+        while stack:
+            index = stack.pop()
+            body.append(index)
+            x, y = index % width, index // width
+            for direction in range(6):
+                pos = neighbour(x, y, direction, width, height)
+                if pos is None:
+                    continue
+                other = pos[1] * width + pos[0]
+                if other not in seen and is_water(tiles[other]):
+                    seen.add(other)
+                    stack.append(other)
+        if not any(tiles[i]["terrain"] == "TERRAIN_OCEAN" for i in body):
+            for i in body:
+                tiles[i]["lake"] = True
+
+
+CITY = re.compile(rb"\x33\x00\x00\x00(....)(....)(....).{12}\xff\xff\xff\xff\1(....)", re.S)
+CITY_NAME = re.compile(rb"LOC_CITY_NAME_[A-Z0-9_]+")
+
+
+def cities(blob: bytes, tiles: list[dict] | None = None, width: int = 96, height: int = 60) -> list[dict]:
+    """Every city: id, position, population, name and (given the plots) owner."""
+    out = []
+    for match in CITY.finditer(blob):
+        cid = struct.unpack("<I", match.group(1))[0]
+        x, y = struct.unpack("<ii", match.group(2) + match.group(3))
+        population = struct.unpack("<I", match.group(4))[0]
+        if not (0 <= x < width and 0 <= y < height) or cid >> 16 == 0 or population > 100:
+            continue
+        found = CITY_NAME.search(blob, match.end(), match.end() + 3000)
+        city = {"id": cid, "x": x, "y": y, "population": population,
+                "name": found.group().decode() if found else None}
+        if tiles is not None:
+            city["owner"] = tiles[y * width + x]["owner"]
+        out.append(city)
+    return out
+
+
+def river_rv(mask: int) -> int:
+    """Civ 6 edge mask (bit 0 = NE) -> the CIVVIS mirror's ``rv`` (bit 0 = E)."""
+    return ((mask >> 1) | ((mask & 1) << 5)) & 0x3F
+
+
+def tiles_chunk(tiles: list[dict], width: int, height: int, turn: int) -> dict:
+    """The map in the CIVVIS mirror's ``tiles`` export format, all revealed."""
+    out = []
+    for plot in tiles:
+        water = is_water(plot)
+        entry = {"x": plot["x"], "y": plot["y"], "t": plot["terrain"], "w": water,
+                 "rv": river_rv(plot["river_mask"]), "ri": plot["river_mask"] != 0}
+        if water:
+            entry["lk"] = plot["lake"]
+        for key, field in (("f", "feature"), ("r", "resource"), ("im", "improvement"), ("ct", "continent")):
+            if plot[field]:
+                entry[key] = plot[field]
+        if plot["route"] is not None:
+            entry["rt"] = "ROUTE_ANCIENT_ROAD"
+        if plot["owner"] is not None:
+            entry["o"] = plot["owner"]
+        out.append(entry)
+    return {"kind": "tiles", "turn": turn, "width": width, "height": height, "chunk": 0, "plots": out}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -127,17 +278,26 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--cache", type=Path, required=True)
     parser.add_argument("--width", type=int, default=96)
     parser.add_argument("--height", type=int, default=60)
+    parser.add_argument("--turn", type=int, default=1)
     parser.add_argument("--out", type=Path)
+    parser.add_argument("--tiles-chunk", type=Path)
     args = parser.parse_args(argv)
     blob = game_state(args.save.read_bytes())
-    tiles = plots(blob, type_names(args.cache), args.width, args.height)
+    names = type_names(args.cache)
+    tiles = plots(blob, names, args.width, args.height)
+    towns = cities(blob, tiles, args.width, args.height)
     terrain = collections.Counter(t["terrain"] for t in tiles)
-    print(f"{len(tiles)} plots; state stream {len(blob)} bytes")
+    print(f"{len(tiles)} plots, {len(towns)} cities; state stream {len(blob)} bytes")
     for name, n in terrain.most_common():
         print(f"  {name:28s} {n}")
+    print(f"  river plots {sum(1 for t in tiles if t['river_mask'])}, cliff plots "
+          f"{sum(1 for t in tiles if t['cliff_mask'])}, lake plots {sum(1 for t in tiles if t['lake'])}")
     if args.out:
         args.out.write_text(json.dumps({"width": args.width, "height": args.height,
-                                        "plots": tiles}), encoding="utf-8")
+                                        "plots": tiles, "cities": towns}), encoding="utf-8")
+    if args.tiles_chunk:
+        args.tiles_chunk.write_text(json.dumps(tiles_chunk(tiles, args.width, args.height, args.turn)),
+                                    encoding="utf-8")
     return 0
 
 
