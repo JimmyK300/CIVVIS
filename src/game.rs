@@ -13858,13 +13858,32 @@ impl Game {
         14 + if era == 0 { -3 } else { 0 } + cities - 5 * past_dark + 5 * past_golden
     }
 
+    /// Era minimum and maximum turn bounds for `speed`.
+    ///
+    /// At `GameSpeed::Online` both `ERA_MINIMUM_TURNS` (40) and
+    /// `ERA_MAXIMUM_TURNS` (60) scale at the 50% Online factor (20 and 30
+    /// turns). This 50% Online scaling is inferred from one real Online game's
+    /// world-era dates (turns 31, 51, 71: 1 + 30 then +20, +20), not from a
+    /// shipped rules source. All other speeds remain on `GameSpeed::scale_turns`.
+    pub(crate) fn era_turn_bounds(speed: GameSpeed) -> (u32, u32) {
+        match speed {
+            GameSpeed::Online => (
+                (ERA_MINIMUM_TURNS * 50) / 100,
+                (ERA_MAXIMUM_TURNS * 50) / 100,
+            ),
+            _ => (
+                speed.scale_turns(ERA_MINIMUM_TURNS),
+                speed.scale_turns(ERA_MAXIMUM_TURNS),
+            ),
+        }
+    }
+
     fn process_eras(&mut self) {
         if self.world_era + 1 >= ERA_NAMES.len() {
             return;
         }
         let progress_era = self.era_from_progress();
-        let minimum = self.game_speed.scale_turns(ERA_MINIMUM_TURNS);
-        let maximum = self.game_speed.scale_turns(ERA_MAXIMUM_TURNS);
+        let (minimum, maximum) = Self::era_turn_bounds(self.game_speed);
         let countdown = self.game_speed.scale_turns(NEXT_ERA_COUNTDOWN_TURNS);
         if self.world_era_countdown_end.is_none() {
             let minimum_end = self.world_era_since.saturating_add(minimum);
