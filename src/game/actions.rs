@@ -5923,13 +5923,16 @@ impl Game {
             .and_then(|facts| facts.maintenance)
         {
             Some(bill) => bill.max(0.0),
-            None => self.rules.units[unit.kind].maintenance * formation,
+            // Read from the game binary (binary_rules.md P3.2, FR P5.1): the
+            // corps/army base is Maintenance × 1.5 / 2.0 rounded half up, a
+            // whole number, before the flat discount is taken off.
+            None => (self.rules.units[unit.kind].maintenance * formation + 1e-9).round(),
         };
         (base - self.policy_effect(pid, crate::name!("unit_maintenance_discount"))).max(0.0)
             + surcharge
     }
 
-    pub(crate) fn unit_gold_maintenance(&self, pid: usize) -> f64 {
+    pub fn unit_gold_maintenance(&self, pid: usize) -> f64 {
         // The treasury's own unit bill (`PlayerTreasury:GetUnitMaintenance`,
         // `ToolTipHelper_PlayerYields.lua:26`) when an authoritative host
         // exported it: every discount, every Spy, every formation as the host
@@ -5990,7 +5993,7 @@ impl Game {
         districts + buildings
     }
 
-    pub(crate) fn infrastructure_gold_maintenance(&self, pid: usize) -> f64 {
+    pub fn infrastructure_gold_maintenance(&self, pid: usize) -> f64 {
         // `GetBuildingMaintenance` + `GetDistrictMaintenance`
         // (`ToolTipHelper_PlayerYields.lua:22-24`) when both crossed; the
         // per-city sum otherwise.

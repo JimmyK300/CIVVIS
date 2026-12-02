@@ -140,3 +140,26 @@ fn deity_ai_bonuses_follow_the_warlord_based_ladder() {
     assert!((deity.science - prince.science * 1.4).abs() < 0.02, "Science {} -> {}", prince.science, deity.science);
     let _ = &mut g;
 }
+
+/// Rule 2c (P3.2, FR P5.1): unit upkeep per unit is max(0, Maintenance x
+/// formation, rounded half up - flat discount); corps x1.5, army x2.
+#[test]
+fn corps_upkeep_rounds_half_up_before_the_flat_discount() {
+    let mut g = game(false);
+    let spot = sites(&g, 1)[0];
+    g.place_city(0, spot, None);
+    let (x, y) = civvis::hex::axial_to_offset(spot.0, spot.1);
+    let id = civvis::owner_replay::place_unit(&mut g, "swordsman", 0, x, y);
+    let base = g.rules.units["swordsman"].maintenance;
+    assert_eq!(base, 2.0, "Swordsman upkeep in the shipped rules");
+    let one = g.unit_gold_maintenance(0);
+    g.units.get_mut(&id).unwrap().formation = 1;
+    let corps = g.unit_gold_maintenance(0);
+    assert_eq!(corps - one, 1.0, "2 x 1.5 = 3");
+    let id2 = civvis::owner_replay::place_unit(&mut g, "archer", 0, x, y);
+    assert_eq!(g.rules.units["archer"].maintenance, 1.0);
+    let with_archer = g.unit_gold_maintenance(0);
+    g.units.get_mut(&id2).unwrap().formation = 1;
+    let with_archer_corps = g.unit_gold_maintenance(0);
+    assert_eq!(with_archer_corps - with_archer, 1.0, "1 x 1.5 = 1.5 rounds half up to 2");
+}

@@ -420,6 +420,11 @@ fn snapshot(game: &Game) -> Value {
         "gold_balance": p.gold, "faith_balance": p.faith,
         "research": p.research, "civic": p.civic,
         "yields": totals, "gold_per_turn_field": p.gold_per_turn,
+        // Phase 9: gross Gold is `yields.gold` (Player_Stats' Gold column, P3.2);
+        // the treasury pays maintenance out of it.
+        "maintenance": {"units": game.unit_gold_maintenance(0),
+                        "infrastructure": game.infrastructure_gold_maintenance(0)},
+        "era_score": p.era_score, "age": p.age,
         "city_list": cities,
     })
 }
