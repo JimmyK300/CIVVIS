@@ -141,6 +141,50 @@ def slotted_policies(blob: bytes, names: dict[int, tuple[str, str]]) -> list[str
     return []
 
 
+def governors(blob: bytes, names: dict[int, tuple[str, str]]) -> list[dict]:
+    """Every player's governors: owner, assigned city, established flag, promotions.
+
+    Verified on the owner's Online games against Governors.csv (who is
+    assigned where and when each is established) and against logged yields
+    (Magnus's Expedition shows the turn after PROMOTE_GOVERNOR). Layout
+    (inferred from those checks): the governor's type hash, an int32 length
+    and its LOC_..._NAME text; then int16 city owner, int16, int32 city id,
+    int32 governor owner, ... int32 established (1/0) at +36; then, within
+    200 bytes, an int32 count and count x (promotion hash, flag byte), the
+    flag 1 for a promotion the governor holds. The game keeps one block per
+    governor a player has appointed.
+    """
+    governor = {h: t for h, (t, k) in names.items() if k == "KIND_GOVERNOR"}
+    out = []
+    for h, gtype in governor.items():
+        key = struct.pack("<I", h)
+        label = f"LOC_{gtype}_NAME".encode()
+        at = blob.find(key)
+        while at >= 0:
+            n = struct.unpack_from("<i", blob, at + 4)[0] if at + 8 <= len(blob) else -1
+            end = at + 8 + n
+            if n == len(label) and blob[at + 8:end] == label and end + 40 <= len(blob):
+                city_owner = struct.unpack_from("<H", blob, end)[0]
+                city_id, owner = struct.unpack_from("<ii", blob, end + 4)
+                established = struct.unpack_from("<i", blob, end + 36)[0]
+                promotions = None
+                for k in range(end, min(end + 200, len(blob) - 13)):
+                    count = struct.unpack_from("<i", blob, k)[0]
+                    if 30 <= count <= 80 and k + 4 + 5 * count <= len(blob):
+                        first, second = (struct.unpack_from("<I", blob, k + 4 + 5 * e)[0] for e in (0, 1))
+                        if first in names and second in names:
+                            promotions = [names[struct.unpack_from("<I", blob, k + 4 + 5 * e)[0]][0]
+                                          for e in range(count) if blob[k + 8 + 5 * e] == 1
+                                          and struct.unpack_from("<I", blob, k + 4 + 5 * e)[0] in names]
+                            break
+                if promotions is not None:
+                    out.append({"governor": gtype, "owner": owner, "city_owner": city_owner,
+                                "city_id": city_id, "established": established == 1,
+                                "promotions": promotions})
+            at = blob.find(key, at + 1)
+    return sorted(out, key=lambda g: (g["owner"], g["governor"]))
+
+
 def u32(blob: bytes, offset: int) -> int:
     return struct.unpack("<I", blob[offset:offset + 4])[0]
 
@@ -388,7 +432,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.out:
         args.out.write_text(json.dumps({"width": args.width, "height": args.height,
                                         "plots": tiles, "cities": towns,
-                                        "policies": slotted_policies(blob, names)}), encoding="utf-8")
+                                        "policies": slotted_policies(blob, names),
+                                        "governors": governors(blob, names)}), encoding="utf-8")
     if args.tiles_chunk:
         args.tiles_chunk.write_text(json.dumps(tiles_chunk(tiles, args.width, args.height, args.turn)),
                                     encoding="utf-8")

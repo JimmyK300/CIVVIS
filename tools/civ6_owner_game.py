@@ -585,6 +585,72 @@ def districts_from_saves(saves: Path, cache: Path, last_turn: int, human: int = 
     return sorted(seen.values(), key=lambda d: d["id"])
 
 
+GOVERNOR_NAMES = {"GOVERNOR_THE_DEFENDER": "victor", "GOVERNOR_THE_AMBASSADOR": "amani",
+                  "GOVERNOR_THE_CARDINAL": "moksha", "GOVERNOR_THE_RESOURCE_MANAGER": "magnus",
+                  "GOVERNOR_THE_BUILDER": "liang", "GOVERNOR_THE_EDUCATOR": "pingala",
+                  "GOVERNOR_THE_MERCHANT": "reyna"}
+PROMOTION_PREFIXES = ("RESOURCE_MANAGER_", "BUILDER_", "CARDINAL_", "EDUCATOR_", "MERCHANT_", "AMBASSADOR_")
+
+
+def civvis_promotion(civ6: str) -> str:
+    """GOVERNOR_PROMOTION_RESOURCE_MANAGER_EXPEDITION -> expedition (the overlay's keys)."""
+    if civ6 == "BBG_AGRICULTURE_PROMOTION":
+        return "agriculture"
+    name = civ6.removeprefix("BBG_").removeprefix("GOVERNOR_PROMOTION_")
+    for prefix in PROMOTION_PREFIXES:
+        name = name.removeprefix(prefix)
+    return name.lower()
+
+
+def script_governors(saved: list[dict], cities: list[dict], human: int = HUMAN) -> list[dict]:
+    """A decoded save's governors (`civ6_save_map.governors`) as owner_replay
+    --state entries: the human's governors assigned to the human's cities.
+    Governors in a city-state (Amani) are left out: the loader has no
+    city-states."""
+    plot = {c["id"]: (c["x"], c["y"]) for c in cities if c["owner"] == human}
+    out = []
+    for g in saved:
+        if g["owner"] != human or g["city_owner"] != human or g["city_id"] not in plot:
+            continue
+        if g["governor"] not in GOVERNOR_NAMES:
+            continue
+        out.append({"governor": GOVERNOR_NAMES[g["governor"]], "city": list(plot[g["city_id"]]),
+                    "established": g["established"],
+                    "promotions": [civvis_promotion(p) for p in g["promotions"]]})
+    return out
+
+
+def script_city_states(envoys: dict, turn: int, saved_governors: list[dict], human: int = HUMAN) -> list[dict]:
+    """City-states for owner_replay --state at the start of `turn`, from the
+    envoy table of Game_Influence.csv (its "Total Tokens Given" is the
+    giver's count with that city-state after the token) as
+    {"turns": {t: {cs: {giver: n}}}, "names": {cs: roster name}}.
+
+    The human's count and the largest rival count (on seat 1, which stands
+    for every rival) decide the suzerain in the engine. Amani's two
+    Messenger envoys are inside the logged totals only from the human's
+    next token on; between her establishment and that token they are added
+    here. Envoys a player got free (a first meeting, a quest) show only as
+    a jump at that player's next token: before it they are missing."""
+    names = envoys["names"]
+    now = envoys["turns"].get(str(turn), {})
+    amani = {g["city_owner"] for g in saved_governors
+             if g["owner"] == human and g["governor"] == "GOVERNOR_THE_AMBASSADOR" and g["established"]}
+    later = [v for t, v in sorted(envoys["turns"].items(), key=lambda kv: int(kv[0])) if int(t) > turn]
+    out = []
+    for cs, givers in now.items():
+        if cs not in names:
+            continue
+        mine = givers.get(str(human), 0)
+        if int(cs) in amani:
+            nxt = next((v[cs][str(human)] for v in later if cs in v and v[cs].get(str(human), 0) != mine), None)
+            if nxt is None or nxt - mine >= 3:
+                mine += 2
+        rival = max([n for p, n in givers.items() if p != str(human)] or [0])
+        out.append({"name": names[cs], "envoys": mine, "rival_envoys": rival})
+    return out
+
+
 def script(data: dict, saves: Path, cache: Path, last_turn: int, logs: Path) -> dict:
     stats = player_stats(logs)
     # Seats -> civs from the last save that has every major's cities.
@@ -609,6 +675,10 @@ def script(data: dict, saves: Path, cache: Path, last_turn: int, logs: Path) -> 
                 turns[t]["found"].append(c["at"])
             elif c["kind"] == "unit" and c["op"] == "BUILD_IMPROVEMENT" and c.get("at"):
                 turns[t]["improve"].append({"x": c["at"][0], "y": c["at"][1], "improvement": c["improvement"]})
+            elif c["kind"] == "unit" and c["op"] in ("REMOVE_FEATURE", "HARVEST_RESOURCE") and c.get("at"):
+                # owner_replay turns remove_feature into the chop or clear the plot's feature takes.
+                turns[t]["improve"].append({"x": c["at"][0], "y": c["at"][1],
+                                            "improvement": c["op"].lower()})
             elif c["kind"] == "player" and c["op"] == "RESEARCH" and c["args"]:
                 turns[t]["research"] = c["args"][0]
             elif c["kind"] == "player" and c["op"] == "PROGRESS_CIVIC" and c["args"]:
