@@ -108,6 +108,47 @@ pub fn force_worked_plots(game: &mut Game, cid: u32, city: &DecodedCity) -> bool
     }
 }
 
+/// When city `cid` owns as many plots as the save says its decoded city
+/// owns but not the same ones (the border grew onto a different plot), give
+/// it the save's plots: the choice of plot is aligned, the count (the border
+/// rule under test) is not touched. Plots another city owns are left alone.
+/// Returns whether anything moved.
+pub fn align_owned_plots(game: &mut Game, cid: u32, map: &DecodedMap, city: &DecodedCity) -> bool {
+    let owner = city.owner.unwrap_or(0);
+    let saved: Vec<Pos> = map
+        .plots
+        .iter()
+        .filter(|p| p.owner == Some(owner) && p.city == Some(city.id))
+        .map(|p| crate::hex::offset_to_axial(p.x, p.y))
+        .collect();
+    let Some(current) = game.cities.get(&cid).map(|c| c.owned_tiles.clone()) else {
+        return false;
+    };
+    if saved.len() != current.len() || saved.iter().all(|p| current.contains(p)) {
+        return false;
+    }
+    if saved
+        .iter()
+        .any(|p| game.map.tiles.get(p).is_none_or(|t| t.owner_city.is_some_and(|o| o != cid)))
+    {
+        return false;
+    }
+    for p in &current {
+        if !saved.contains(p) {
+            if let Some(t) = game.map.tiles.get_mut(p) {
+                t.owner_city = None;
+            }
+        }
+    }
+    for p in &saved {
+        if let Some(t) = game.map.tiles.get_mut(p) {
+            t.owner_city = Some(cid);
+        }
+    }
+    game.cities.get_mut(&cid).unwrap().owned_tiles = saved;
+    true
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct DecodedMap {
     pub width: i32,

@@ -25,8 +25,8 @@
 use civvis::game::{Action, Game, GameOptions, Item};
 use civvis::name::Name;
 use civvis::owner_replay::{
-    apply_decoded_map, blank_game, force_worked_plots, place_decoded_cities, place_unit,
-    teleport_unit, DecodedMap,
+    align_owned_plots, apply_decoded_map, blank_game, force_worked_plots, place_decoded_cities,
+    place_unit, teleport_unit, DecodedMap,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -463,10 +463,11 @@ fn main() {
                 let decoded: DecodedMap = serde_json::from_str(&text).expect("parse --worked map");
                 for d in decoded.cities.iter().filter(|c| c.owner == Some(0)) {
                     if let Some(cid) = city_at(&game, d.x, d.y) {
+                        let aligned = align_owned_plots(&mut game, cid, &decoded, d);
                         let ok = force_worked_plots(&mut game, cid, d);
                         forced_total.1 += 1;
                         forced_total.0 += usize::from(ok);
-                        forced.push(json!({"city": [d.x, d.y], "applied": ok,
+                        forced.push(json!({"city": [d.x, d.y], "applied": ok, "borders_aligned": aligned,
                                            "decoded": d.citizen_plots().len(), "pop": game.cities[&cid].pop}));
                     }
                 }
@@ -474,6 +475,17 @@ fn main() {
         }
         if !forced.is_empty() {
             events.push(json!({"worked": forced}));
+        }
+        // Government and cards scheduled for this turn are in force from its
+        // start: a change made during turn c is already in the logged
+        // start-of-turn stats of turn c + 1, which is where the script puts it.
+        if let Some(gov) = &ts.government {
+            let r = game.apply(0, &Action::Government { government: Name::new(&short(gov, "GOVERNMENT_")) });
+            events.push(json!({"government": gov, "ok": r.is_ok()}));
+        }
+        for policy in &ts.policies {
+            let r = game.apply(0, &Action::SlotPolicy { policy: Name::new(&short(policy, "POLICY_")) });
+            events.push(json!({"policy": policy, "ok": r.is_ok(), "err": r.err().map(|e| format!("{e:?}"))}));
         }
         let start = snapshot(&game);
         // Foundings: any settler of ours, moved to the logged plot.
@@ -498,23 +510,31 @@ fn main() {
             events.push(json!({"found": [x, y], "ok": r.is_ok(), "err": r.err().map(|e| format!("{e:?}"))}));
         }
         if let Some(belief) = &ts.pantheon {
-            let r = game.apply(0, &Action::ChoosePantheon { belief: Name::new(&short(belief, "BELIEF_")) });
-            events.push(json!({"pantheon": belief, "ok": r.is_ok()}));
+            let action = Action::ChoosePantheon { belief: Name::new(&short(belief, "BELIEF_")) };
+            let mut r = game.apply(0, &action);
+            // The log says the owner founded it this turn: when the replay's
+            // faith is short (its faith income is not modelled exactly), the
+            // missing faith is supplied and the event says so.
+            let mut supplied = 0.0;
+            if r.is_err() {
+                let need = game.pantheon_faith_cost();
+                if game.players[0].faith < need {
+                    supplied = need - game.players[0].faith;
+                    game.players[0].faith = need;
+                    r = game.apply(0, &action);
+                }
+            }
+            events.push(json!({"pantheon": belief, "ok": r.is_ok(), "faith_supplied_by_log": supplied,
+                               "err": r.err().map(|e| format!("{e:?}"))}));
         }
-        if let Some(gov) = &ts.government {
-            let r = game.apply(0, &Action::Government { government: Name::new(&short(gov, "GOVERNMENT_")) });
-            events.push(json!({"government": gov, "ok": r.is_ok()}));
-        }
+
         // The owner's latest research / civic choice stays pending until the
         // engine takes it: CIVVIS refuses a switch while a node is under way
         // (it models per-node research banks only for mirrored games), so the
         // choice lands when the current node completes. An empty slot with no
         // logged choice takes the cheapest available node (the game's first
         // civic, Code of Laws, is never sent as a command).
-        for policy in &ts.policies {
-            let r = game.apply(0, &Action::SlotPolicy { policy: Name::new(&short(policy, "POLICY_")) });
-            events.push(json!({"policy": policy, "ok": r.is_ok(), "err": r.err().map(|e| format!("{e:?}"))}));
-        }
+
         if let Some(tech) = &ts.research {
             want_tech = Some(short(tech, "TECH_"));
         }
