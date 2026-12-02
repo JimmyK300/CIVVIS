@@ -5,64 +5,7 @@
  "build_thermonuclear_device": {
   "cost": 1700
  },
- "carbon_recapture": {
-  "cost": 400
- },
- "convert_reactor_to_coal": {
-  "cost": 200
- },
- "convert_reactor_to_oil": {
-  "cost": 300
- },
- "convert_reactor_to_uranium": {
-  "cost": 400
- },
- "decommission_coal_power_plant": {
-  "cost": 400
- },
- "decommission_nuclear_power_plant": {
-  "cost": 400
- },
- "decommission_oil_power_plant": {
-  "cost": 400
- },
- "exoplanet_expedition": {
-  "cost": 2100
- },
- "lagrange_laser_station": {
-  "cost": 600
- },
- "launch_earth_satellite": {
-  "cost": 900
- },
- "launch_mars_colony": {
-  "cost": 1800
- },
- "launch_moon_landing": {
-  "cost": 1500
- },
  "manhattan_project": {
   "cost": 1500
- },
- "operation_ivy": {
-  "cost": 1000
- },
- "recommission_reactor": {
-  "cost": 400
- },
- "repair_outer_defenses": {
-  "cost": 0
- },
- "send_aid": {
-  "cost": 200
- },
- "terrestrial_laser_station": {
-  "cost": 600
- },
- "train_astronauts": {
-  "cost": 200
- },
- "train_athletes": {
-  "cost": 200
  }
 }

@@ -38,13 +38,16 @@ City record: ``0x33 | id | x | y | 12 bytes | 0xFFFFFFFF | id | population``
 (uint32 each) followed within 3 KB by the city's ``LOC_CITY_NAME_*`` key.
 After the name: ``uint32 37`` then 37 int32 (A), ``uint32 37`` then 37 int32
 (B): one entry per plot within three rings of the city. A marks the plots the
-city works (index 0, the centre, is always 1), B the plots it works because a
-citizen is locked there. Plot order: index 0 is the centre; ring k starts k
-steps north-east of it and walks clockwise (SE, SW, W, NW, NE, E edges).
-Verified on 100 consecutive autosaves of three games (2026-12-02), every
-seat: every marked plot is owned by the city, |A| + |B| = population + 1, and the yields
-of the marked plots reproduce the game's logged food and production for the
-capital on every turn before other rules enter (see ``city_worked_plots``).
+city works (index 0, the centre, is always 1); B marks further worked plots,
+very likely the ones a citizen is locked to (inferred: B changed 11 times for
+the human, 10 of them the turn after a city command of any kind). Plot order:
+index 0 is the centre; ring k starts k steps north-east of it and walks
+clockwise (SE, SW, W, NW, NE, E edges).
+Checked on 100 consecutive autosaves of three games (2026-12-02), every seat:
+13,217 of 13,217 marked plots are owned by their city; |A| + |B| = population
++ 1 in 3,077 of 3,135 city-turns (the rest are AI cities of one game, not
+inspected); with the marked plots the capital's logged food and production are
+reproduced on every turn before other rules enter (see ``city_worked_plots``).
 Verified: all 22 players' city count and total population at turn 29 equal
 the game's own Player_Stats.csv; see ``tools/civ6_owner_game.py state``.
 
