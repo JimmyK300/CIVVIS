@@ -483,8 +483,23 @@ fn main() {
             let r = game.apply(0, &Action::Government { government: Name::new(&short(gov, "GOVERNMENT_")) });
             events.push(json!({"government": gov, "ok": r.is_ok()}));
         }
+        // A turn's `policies` is the whole card set in force from then on:
+        // cards no longer listed are unslotted first (a swap such as
+        // Colonization for Urban Planning), cards already slotted stay.
+        if !ts.policies.is_empty() {
+            let want: Vec<Name> = ts.policies.iter().map(|p| Name::new(&short(p, "POLICY_"))).collect();
+            let gone: Vec<Name> = game.players[0].policies.iter().copied().filter(|p| !want.contains(p)).collect();
+            for policy in gone {
+                let r = game.apply(0, &Action::UnslotPolicy { policy });
+                events.push(json!({"unslot": policy.as_str(), "ok": r.is_ok(), "err": r.err().map(|e| format!("{e:?}"))}));
+            }
+        }
         for policy in &ts.policies {
-            let r = game.apply(0, &Action::SlotPolicy { policy: Name::new(&short(policy, "POLICY_")) });
+            let name = Name::new(&short(policy, "POLICY_"));
+            if game.players[0].policies.contains(&name) {
+                continue;
+            }
+            let r = game.apply(0, &Action::SlotPolicy { policy: name });
             events.push(json!({"policy": policy, "ok": r.is_ok(), "err": r.err().map(|e| format!("{e:?}"))}));
         }
         let start = snapshot(&game);
