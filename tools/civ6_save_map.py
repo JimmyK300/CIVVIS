@@ -111,14 +111,17 @@ def type_names(cache: Path) -> dict[int, tuple[str, str]]:
 
 
 def slotted_policies(blob: bytes, names: dict[int, tuple[str, str]]) -> list[str]:
-    """Player 0's slotted policy cards (verified on the owner's Online games).
+    """Player 0's slotted policy cards (the card set is verified on the owner's Online games).
 
-    Each player's slotted cards are stored as an int32 count followed by
-    that many (slot index, policy type hash) pairs. Player 0's list is the
-    first one within 100 kB after the first POLICY_GOD_KING hash (its
-    policy-unlock blocks). Checked against the cards inferred from logged
-    yields in three games (Urban Planning from the first change, Colonization
-    for it in one game) and against each government's slot count.
+    The set is checked against the cards inferred from logged yields in three
+    games (Urban Planning from the first change, Colonization for it in one
+    game) and against each government's slot count. The exact layout is
+    inferred: the bytes read as an int32 count followed by count (int32,
+    policy hash) pairs, and are equally consistent with [count][count] then
+    (hash, slot index) pairs; either way the hashes are the same. Player 0's
+    list is the first one within 100 kB after the first POLICY_GOD_KING hash
+    (its policy-unlock blocks). Untested: a government with an empty slot (an
+    empty entry may make this return []).
     """
     policy = {h: t for h, (t, k) in names.items() if k == "KIND_POLICY"}
     god_king = next((h for h, t in policy.items() if t == "POLICY_GOD_KING"), None)
