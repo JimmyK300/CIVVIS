@@ -623,6 +623,9 @@ impl AdvancedAi {
         if let Some(acted) = self.conversion_land_builder(g, pid, uid) {
             return acted;
         }
+        if let Some(acted) = self.backbone_early_chop_step(g, pid, uid, strategy) {
+            return acted;
+        }
         if let Some(acted) = self.chop_for_expansion_step(g, pid, uid, strategy) {
             return acted;
         }

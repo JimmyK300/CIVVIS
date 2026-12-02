@@ -50,6 +50,49 @@ struct MomentTally {
     points: i64,
 }
 
+#[derive(Clone, Debug, Default, Serialize)]
+struct ChopWindowStats {
+    chops: usize,
+    harvests: usize,
+    prod: f64,
+    food: f64,
+    gold: f64,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+struct CapitalWorkedSnap {
+    turn: u32,
+    pop: i32,
+    food_stored: f64,
+    growth_cost: f64,
+    queue_head: String,
+    focus: String,
+    weight_food: f64,
+    weight_prod: f64,
+    food_target: f64,
+    center_food: f64,
+    center_prod: f64,
+    worked_count: usize,
+    worked_food_sum: f64,
+    worked_prod_sum: f64,
+    worked_tiles: Vec<(f64, f64)>,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+struct CapitalStartTiles {
+    best6_mean_fp: f64,
+    best6_mean_food: f64,
+    best6_mean_prod: f64,
+    ring1_best2_mean_fp: f64,
+    ring1_best2_mean_food: f64,
+    ring1_best2_mean_prod: f64,
+    has_fresh_water: bool,
+    ring2_forests: usize,
+    ring2_jungles: usize,
+    ring2_marshes: usize,
+    ring2_bonus_resources: usize,
+}
+
 fn format_item(item: &Item) -> String {
     match item {
         Item::Unit { unit } => format!("unit:{}", unit.as_str()),
@@ -128,6 +171,13 @@ struct GameTelemetry {
     medieval_dedication: String,
     era_changes: Vec<EraChangeEvent>,
     era_moments: BTreeMap<usize, BTreeMap<String, MomentTally>>,
+    chops_by_t25: ChopWindowStats,
+    chops_by_t50: ChopWindowStats,
+    chops_by_t73: ChopWindowStats,
+    chops_total: ChopWindowStats,
+    capital_worked_t5: Option<CapitalWorkedSnap>,
+    capital_worked_t10: Option<CapitalWorkedSnap>,
+    capital_start_tiles: Option<CapitalStartTiles>,
     // Per-game final counts
     commercial_hubs: usize,
     markets: usize,
@@ -219,6 +269,28 @@ fn parse_bot_spec(spec: &str) -> (Box<dyn Ai + Send>, bool) {
             cfg.ancient_era_score_push = true;
             cfg.suppress_science_until_turn = 26;
             cfg.capital_campus_after_ch = false;
+            Box::new(AdvancedAi::with_backbone(cfg))
+        }
+        "backbone_j1" => {
+            let mut cfg = BackboneConfig::default();
+            cfg.early_builders_chop = true;
+            Box::new(AdvancedAi::with_backbone(cfg))
+        }
+        "backbone_j2" => {
+            let mut cfg = BackboneConfig::default();
+            cfg.second_scout = true;
+            Box::new(AdvancedAi::with_backbone(cfg))
+        }
+        "backbone_j3" => {
+            let mut cfg = BackboneConfig::default();
+            cfg.era_score_pivot = true;
+            Box::new(AdvancedAi::with_backbone(cfg))
+        }
+        "backbone_j123" => {
+            let mut cfg = BackboneConfig::default();
+            cfg.early_builders_chop = true;
+            cfg.second_scout = true;
+            cfg.era_score_pivot = true;
             Box::new(AdvancedAi::with_backbone(cfg))
         }
         other => strategies::find(other)
@@ -418,6 +490,50 @@ fn run_single_game(
                 active_routes,
             },
         );
+        if (turn == 5 || turn == 10) && !cids.is_empty() {
+            if let Some(&cap_cid) = cids.iter().find(|&&cid| g.cities[&cid].is_capital) {
+                let c = &g.cities[&cap_cid];
+                let plan = g.city_citizen_plan(cap_cid);
+                let mut center = g.workable_tile_yields(c.pos);
+                center.food = center.food.max(2.0);
+                center.production = center.production.max(1.0);
+                let mut worked_tiles = Vec::new();
+                let mut worked_food_sum = 0.0;
+                let mut worked_prod_sum = 0.0;
+                for &pos in &plan.worked_tiles {
+                    let wy = g.workable_tile_yields(pos);
+                    worked_food_sum += wy.food;
+                    worked_prod_sum += wy.production;
+                    worked_tiles.push((wy.food, wy.production));
+                }
+                let snap = CapitalWorkedSnap {
+                    turn,
+                    pop: c.pop,
+                    food_stored: c.food,
+                    growth_cost: g.growth_cost(c.pop),
+                    queue_head: c
+                        .queue
+                        .first()
+                        .map(format_item)
+                        .unwrap_or_else(|| "idle".to_string()),
+                    focus: plan.strategy.focus.clone(),
+                    weight_food: plan.strategy.weights.food,
+                    weight_prod: plan.strategy.weights.production,
+                    food_target: plan.strategy.food_target,
+                    center_food: center.food,
+                    center_prod: center.production,
+                    worked_count: worked_tiles.len(),
+                    worked_food_sum,
+                    worked_prod_sum,
+                    worked_tiles,
+                };
+                if turn == 5 {
+                    tel.capital_worked_t5 = Some(snap);
+                } else {
+                    tel.capital_worked_t10 = Some(snap);
+                }
+            }
+        }
     };
 
     let observe = |g: &Game,
@@ -626,8 +742,209 @@ fn run_single_game(
         let pre_score = g.players[seat].era_score;
         let pre_dark = g.players[seat].normal_age_threshold;
         let pre_golden = g.players[seat].golden_age_threshold;
+        let pre_tile_ops: Vec<(civvis::Pos, u32, Option<Name>, Option<Name>)> = if pid == seat {
+            let mut v = Vec::new();
+            for cid in g.player_city_ids(seat) {
+                let c = &g.cities[&cid];
+                for &pos in &c.owned_tiles {
+                    if pos == c.pos {
+                        continue;
+                    }
+                    if let Some(tile) = g.map.get(pos) {
+                        if tile.district.is_none()
+                            && tile.district_foundation.is_none()
+                            && tile.wonder.is_none()
+                            && (tile.feature.is_some() || tile.resource.is_some())
+                        {
+                            v.push((pos, cid, tile.feature, tile.resource));
+                        }
+                    }
+                }
+            }
+            v
+        } else {
+            Vec::new()
+        };
         if g.players[pid].alive {
             ais[pid].take_turn(&mut g, pid);
+        }
+        if pid == seat && !pre_tile_ops.is_empty() {
+            let p = &g.players[seat];
+            let completed = p
+                .techs
+                .iter()
+                .filter(|t| g.rules.techs.contains_key(*t))
+                .count()
+                + p.civics
+                    .iter()
+                    .filter(|c| g.rules.civics.contains_key(*c))
+                    .count();
+            let all = (g.rules.techs.len() + g.rules.civics.len()).max(1);
+            let base_scale = g.game_speed.scale(1.0) * (1.0 + 9.0 * completed as f64 / all as f64);
+            let city_positions: BTreeSet<civvis::Pos> = g
+                .cities
+                .values()
+                .map(|c| c.pos)
+                .collect();
+            for (pos, cid, pre_feat, pre_res) in pre_tile_ops {
+                if city_positions.contains(&pos) {
+                    continue;
+                }
+                let Some(tile) = g.map.get(pos) else { continue };
+                if tile.district.is_some()
+                    || tile.district_foundation.is_some()
+                    || tile.wonder.is_some()
+                {
+                    continue;
+                }
+                let magnus_mult = if p
+                    .governor_roster
+                    .get("magnus")
+                    .is_some_and(|st| {
+                        st.city == Some(cid)
+                            && g.turn >= st.assigned_turn.saturating_add(5)
+                            && g.turn > st.disabled_until
+                    })
+                {
+                    1.5
+                } else {
+                    1.0
+                };
+                let scale = base_scale * magnus_mult;
+                let mut is_chop = false;
+                let mut is_harvest = false;
+                let mut prod = 0.0;
+                let mut food = 0.0;
+                let mut gold = 0.0;
+                if let Some(feat) = pre_feat {
+                    if tile.feature.is_none()
+                        && matches!(feat.as_str(), "forest" | "jungle" | "marsh")
+                    {
+                        is_chop = true;
+                        if let Some(spec) = g.rules.features.get(feat.as_str()) {
+                            for (yt, base) in &spec.chop {
+                                let amt = (base * scale).floor();
+                                match yt.as_str() {
+                                    "production" => prod += amt,
+                                    "gold" => gold += amt,
+                                    _ => food += amt,
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(res) = pre_res {
+                    if tile.resource.is_none() {
+                        if let Some(h) = g
+                            .rules
+                            .resources
+                            .get(res.as_str())
+                            .and_then(|s| s.harvest.as_ref())
+                        {
+                            is_harvest = true;
+                            let amt = (h.amount * scale).floor();
+                            match h.yield_type.as_str() {
+                                "production" => prod += amt,
+                                "gold" => gold += amt,
+                                _ => food += amt,
+                            }
+                        }
+                    }
+                }
+                if is_chop || is_harvest {
+                    let add = |w: &mut ChopWindowStats| {
+                        if is_chop {
+                            w.chops += 1;
+                        }
+                        if is_harvest {
+                            w.harvests += 1;
+                        }
+                        w.prod += prod;
+                        w.food += food;
+                        w.gold += gold;
+                    };
+                    if g.turn <= 25 {
+                        add(&mut tel.chops_by_t25);
+                    }
+                    if g.turn <= 50 {
+                        add(&mut tel.chops_by_t50);
+                    }
+                    if g.turn <= 73 {
+                        add(&mut tel.chops_by_t73);
+                    }
+                    add(&mut tel.chops_total);
+                }
+            }
+        }
+        if pid == seat && tel.capital_start_tiles.is_none() {
+            if let Some(cap_cid) = g
+                .player_city_ids(seat)
+                .into_iter()
+                .find(|cid| g.cities[cid].is_capital)
+            {
+                let cap_pos = g.cities[&cap_cid].pos;
+                let has_fresh_water = g.map.get(cap_pos).is_some_and(|t| t.has_river())
+                    || g.map.neighbors(cap_pos).into_iter().any(|n| {
+                        g.map
+                            .get(n)
+                            .is_some_and(|t| t.feature.as_deref() == Some("oasis"))
+                    });
+                let mut ring2: Vec<(f64, f64, f64)> = Vec::new();
+                let mut ring1: Vec<(f64, f64, f64)> = Vec::new();
+                let mut forests = 0usize;
+                let mut jungles = 0usize;
+                let mut marshes = 0usize;
+                let mut bonus_res = 0usize;
+                for pos in g.map.disk(cap_pos, 2) {
+                    if pos == cap_pos {
+                        continue;
+                    }
+                    let Some(tile) = g.map.get(pos) else { continue };
+                    match tile.feature.as_deref() {
+                        Some("forest") => forests += 1,
+                        Some("jungle") => jungles += 1,
+                        Some("marsh") => marshes += 1,
+                        _ => {}
+                    }
+                    if let Some(r) = tile.resource.as_deref() {
+                        if g.rules
+                            .resources
+                            .get(r)
+                            .and_then(|s| s.harvest.as_ref())
+                            .is_some()
+                        {
+                            bonus_res += 1;
+                        }
+                    }
+                    if g.rules.is_passable(tile) {
+                        let y = g.rules.tile_yields(tile);
+                        let row = (y.food + y.production, y.food, y.production);
+                        ring2.push(row);
+                        if g.map.distance(cap_pos, pos) == 1 {
+                            ring1.push(row);
+                        }
+                    }
+                }
+                ring2.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
+                ring1.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
+                let top6 = &ring2[..ring2.len().min(6)];
+                let k6 = top6.len().max(1) as f64;
+                let top2 = &ring1[..ring1.len().min(2)];
+                let k2 = top2.len().max(1) as f64;
+                tel.capital_start_tiles = Some(CapitalStartTiles {
+                    best6_mean_fp: top6.iter().map(|x| x.0).sum::<f64>() / k6,
+                    best6_mean_food: top6.iter().map(|x| x.1).sum::<f64>() / k6,
+                    best6_mean_prod: top6.iter().map(|x| x.2).sum::<f64>() / k6,
+                    ring1_best2_mean_fp: top2.iter().map(|x| x.0).sum::<f64>() / k2,
+                    ring1_best2_mean_food: top2.iter().map(|x| x.1).sum::<f64>() / k2,
+                    ring1_best2_mean_prod: top2.iter().map(|x| x.2).sum::<f64>() / k2,
+                    has_fresh_water,
+                    ring2_forests: forests,
+                    ring2_jungles: jungles,
+                    ring2_marshes: marshes,
+                    ring2_bonus_resources: bonus_res,
+                });
+            }
         }
         if g.world_era > last_world_era {
             record_moments(

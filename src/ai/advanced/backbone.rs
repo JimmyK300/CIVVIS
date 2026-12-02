@@ -127,6 +127,19 @@ pub struct BackboneConfig {
     pub target_wonders: Vec<&'static str>,
     /// Suppress peacetime Walls and surplus military units when unthreatened.
     pub greedy_peace_no_walls: bool,
+    /// J1: Build a Builder immediately after the second opening Settler (~T18-20)
+    /// and two more by ~T26, prioritize harvests/chops into current Settler /
+    /// District / Wonder builds (and early food harvests), and restrict early
+    /// improvements to luxuries and hills mines. Default OFF.
+    pub early_builders_chop: bool,
+    /// J2: Always finish both opening Scouts before starting Settlers (protects
+    /// opening Scout queues from preemption by `advanced_production`). Default OFF.
+    pub second_scout: bool,
+    /// J3: Around 10 turns before each era change, if Era Score is still below the
+    /// Golden Age threshold, pivot to the cheapest missing points: high-adjacency
+    /// district (+3), available game-era wonder (+4) with chops, or a district
+    /// project toward a Great Person (+1). Default OFF.
+    pub era_score_pivot: bool,
 }
 
 impl BackboneConfig {
@@ -252,6 +265,9 @@ impl Default for BackboneConfig {
                 "oxford_university",
             ],
             greedy_peace_no_walls: true,
+            early_builders_chop: false,
+            second_scout: false,
+            era_score_pivot: false,
         }
     }
 }
@@ -284,6 +300,8 @@ pub(super) struct BackboneState {
     pub opening_scouts_started: usize,
     pub opening_settlers_started: usize,
     pub opening_trader_started: bool,
+    pub opening_early_builder_started: bool,
+    pub early_builders_started: usize,
     pub golden_ages_dedicated: usize,
     pub last_golden_dedication_era: Option<usize>,
     pub warrior_dir: Option<(i32, i32)>,
@@ -311,8 +329,19 @@ impl AdvancedAi {
     }
 
     /// Hook 1 (Tech): first unowned tech in `cfg.tech_beeline`.
+    /// When J1 (`early_builders_chop`) is enabled, pull `mining` immediately after
+    /// `pottery` so woods chops and hills mines are online for the T18-26 builders.
     pub(super) fn backbone_tech_goal(&self, g: &Game, pid: usize) -> Option<&'static str> {
         let cfg = self.backbone.as_ref()?;
+        if cfg.early_builders_chop {
+            let owned = |t: &str| g.players[pid].techs.contains(&Name::new(t));
+            if !owned("pottery") {
+                return Some("pottery");
+            }
+            if !owned("mining") {
+                return Some("mining");
+            }
+        }
         cfg.tech_beeline
             .iter()
             .copied()
@@ -1022,6 +1051,27 @@ impl AdvancedAi {
                 .backbone
                 .as_ref()
                 .is_some_and(|c| c.ancient_era_score_push);
+        let pivot_high_adj = self
+            .backbone
+            .as_ref()
+            .is_some_and(|c| c.era_score_pivot);
+        let high_adj_moment_unearned = |fam_str: &str| -> Option<(&'static str, f64)> {
+            let (moment, thr) = match fam_str {
+                "campus" => ("MOMENT_DISTRICT_CONSTRUCTED_HIGH_ADJACENCY_CAMPUS", 3.0),
+                "commercial_hub" => ("MOMENT_DISTRICT_CONSTRUCTED_HIGH_ADJACENCY_COMMERCIAL_HUB", 4.0),
+                "industrial_zone" => ("MOMENT_DISTRICT_CONSTRUCTED_HIGH_ADJACENCY_INDUSTRIAL_ZONE", 4.0),
+                "theater_square" => ("MOMENT_DISTRICT_CONSTRUCTED_HIGH_ADJACENCY_THEATER_SQUARE", 4.0),
+                "holy_site" => ("MOMENT_DISTRICT_CONSTRUCTED_HIGH_ADJACENCY_HOLY_SITE", 3.0),
+                _ => return None,
+            };
+            let key = format!("historic_moment_awards:{moment}");
+            (!g.players[pid].counters.contains_key(&key)).then_some((moment, thr))
+        };
+        let high_adj_target = if pivot_high_adj {
+            high_adj_moment_unearned(family)
+        } else {
+            None
+        };
         let items = g.producible_items(pid, cid);
         items
             .into_iter()
@@ -1045,6 +1095,20 @@ impl AdvancedAi {
                                 score += 60.0;
                             }
                         }
+                        if let Some((_, thr)) = high_adj_target {
+                            let base = &g.rules.districts[*district].yields;
+                            let pure_adj = match family {
+                                "campus" => y.science - base.science,
+                                "commercial_hub" => y.gold - base.gold,
+                                "industrial_zone" => y.production - base.production,
+                                "theater_square" => y.culture - base.culture,
+                                "holy_site" => y.faith - base.faith,
+                                _ => 0.0,
+                            };
+                            if pure_adj >= thr {
+                                score += 80.0;
+                            }
+                        }
                         score
                     }
                     _ => 0.0,
@@ -1053,6 +1117,397 @@ impl AdvancedAi {
                     .total_cmp(&adj(b))
                     .then_with(|| format!("{b:?}").cmp(&format!("{a:?}")))
             })
+    }
+
+    /// J1/J2/J3 queue protection in `advanced_production`: prevent routine rescoring
+    /// from immediately displacing an item that `backbone_production` just queued
+    /// (zero invested production on frame 0). Always `false` when J1/J2/J3 are off.
+    pub(super) fn backbone_queue_protected(
+        &self,
+        g: &Game,
+        pid: usize,
+        cid: u32,
+        item: &Item,
+    ) -> bool {
+        let Some(cfg) = self.backbone.as_ref() else {
+            return false;
+        };
+        let is_cap = g.cities.get(&cid).is_some_and(|c| c.is_capital);
+        if cfg.second_scout
+            && is_cap
+            && g.turn <= 14
+            && matches!(item, Item::Unit { unit } if unit == "scout")
+        {
+            return true;
+        }
+        if cfg.early_builders_chop
+            && g.turn <= 30
+            && matches!(item, Item::Unit { unit } if unit == "builder")
+        {
+            return true;
+        }
+        if cfg.era_score_pivot {
+            let in_window = self.backbone_era_pivot_turns_left(g, pid).is_some();
+            if in_window {
+                match item {
+                    Item::Wonder { .. } | Item::District { .. } => return true,
+                    Item::Project { project }
+                        if matches!(
+                            project.as_str(),
+                            "campus_research_grants"
+                                | "commercial_hub_investment"
+                                | "theater_square_festival"
+                                | "industrial_zone_logistics"
+                        ) =>
+                    {
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        false
+    }
+
+    /// Returns `Some(turns_left)` when J3 (`era_score_pivot`) is active, we are
+    /// within ~10 turns of the next era change, and Era Score is still below the
+    /// Golden Age threshold.
+    fn backbone_era_pivot_turns_left(&self, g: &Game, pid: usize) -> Option<u32> {
+        let cfg = self.backbone.as_ref()?;
+        if !cfg.era_score_pivot {
+            return None;
+        }
+        let p = &g.players[pid];
+        if p.era_score >= p.golden_age_threshold {
+            return None;
+        }
+        let (min_t, max_t) = Game::era_turn_bounds(g.game_speed);
+        let expected_end = g.world_era_countdown_end.unwrap_or_else(|| {
+            let span = if g.world_era == 0 { max_t } else { min_t };
+            g.world_era_since.saturating_add(span)
+        });
+        let turns_left = expected_end.saturating_sub(g.turn);
+        (turns_left >= 2 && turns_left <= 12).then_some(turns_left)
+    }
+
+    /// J3: pick the cheapest missing Era Score item for `cid` when inside the
+    /// pre-era-change pivot window:
+    /// 1) High-adjacency district (+3) finishable in time;
+    /// 2) Available game-era Wonder (+4, or past-era +3) finishable in time (with chops);
+    /// 3) District project (+1 via Great Person recruitment) if it unlocks a GP in time.
+    fn backbone_era_pivot_item(
+        &self,
+        g: &Game,
+        pid: usize,
+        cid: u32,
+        turns_left: u32,
+        empire_wonders_in_progress: usize,
+    ) -> Option<Item> {
+        let p = &g.players[pid];
+        let shortfall = p.golden_age_threshold - p.era_score;
+        if shortfall <= 0 {
+            return None;
+        }
+        let items = g.producible_items(pid, cid);
+        let has_builder_near = g.player_unit_ids(pid).into_iter().any(|uid| {
+            let u = &g.units[&uid];
+            u.kind == "builder"
+                && u.charges > 0
+                && g.map.distance(u.pos, g.cities[&cid].pos) <= 4
+        });
+        let chop_slack = if has_builder_near { 4.0 } else { 1.0 };
+
+        // 1. High-adjacency district (+3 Era Score) if that moment is not yet earned.
+        for (fam, moment, thr) in [
+            ("campus", "MOMENT_DISTRICT_CONSTRUCTED_HIGH_ADJACENCY_CAMPUS", 3.0),
+            (
+                "commercial_hub",
+                "MOMENT_DISTRICT_CONSTRUCTED_HIGH_ADJACENCY_COMMERCIAL_HUB",
+                4.0,
+            ),
+            (
+                "industrial_zone",
+                "MOMENT_DISTRICT_CONSTRUCTED_HIGH_ADJACENCY_INDUSTRIAL_ZONE",
+                4.0,
+            ),
+            (
+                "theater_square",
+                "MOMENT_DISTRICT_CONSTRUCTED_HIGH_ADJACENCY_THEATER_SQUARE",
+                4.0,
+            ),
+        ] {
+            let key = format!("historic_moment_awards:{moment}");
+            if p.counters.contains_key(&key) {
+                continue;
+            }
+            if let Some(best) = items
+                .iter()
+                .filter(|it| matches!(it, Item::District { district, .. } if g.district_family(*district) == Name::new(fam)))
+                .filter_map(|it| {
+                    let Item::District { district, pos } = it else {
+                        return None;
+                    };
+                    let y = g.district_yields(*district, *pos);
+                    let base = &g.rules.districts[*district].yields;
+                    let pure = match fam {
+                        "campus" => y.science - base.science,
+                        "commercial_hub" => y.gold - base.gold,
+                        "industrial_zone" => y.production - base.production,
+                        "theater_square" => y.culture - base.culture,
+                        _ => 0.0,
+                    };
+                    if pure < thr {
+                        return None;
+                    }
+                    let turns = self.production_build_turns(g, pid, cid, it);
+                    (turns <= turns_left as f64 + chop_slack).then_some((turns, pure, it.clone()))
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0).then_with(|| b.1.total_cmp(&a.1)))
+            {
+                return Some(best.2);
+            }
+        }
+
+        // 2. Game-era Wonder (+4, or past-era +3) if shortfall >= 3 and none queued.
+        if shortfall >= 3 && empire_wonders_in_progress == 0 {
+            let mut best_wonder: Option<(f64, i64, Item)> = None;
+            for it in &items {
+                let Item::Wonder { wonder, .. } = it else {
+                    continue;
+                };
+                let Some(spec) = g.rules.wonders.get(wonder.as_str()) else {
+                    continue;
+                };
+                let w_era = spec
+                    .tech
+                    .as_deref()
+                    .and_then(|t| g.rules.techs.get(t).map(|n| n.era))
+                    .or_else(|| {
+                        spec.civic
+                            .as_deref()
+                            .and_then(|c| g.rules.civics.get(c).map(|n| n.era))
+                    })
+                    .unwrap_or(0);
+                let pts = if w_era >= g.world_era { 4 } else { 3 };
+                let turns = self.production_build_turns(g, pid, cid, it);
+                // Allow slightly higher turn budget when a builder is nearby to chop.
+                let max_t = turns_left as f64 + if has_builder_near { 5.0 } else { 1.0 };
+                if turns <= max_t {
+                    let take = match &best_wonder {
+                        None => true,
+                        Some((bt, bp, _)) => (pts > *bp) || (pts == *bp && turns < *bt),
+                    };
+                    if take {
+                        best_wonder = Some((turns, pts, it.clone()));
+                    }
+                }
+            }
+            if let Some((_, _, item)) = best_wonder {
+                return Some(item);
+            }
+        }
+
+        // 3. District project for a Great Person (+1 Era Score).
+        for (proj_name, gp_class) in [
+            ("campus_research_grants", "scientist"),
+            ("commercial_hub_investment", "merchant"),
+            ("industrial_zone_logistics", "engineer"),
+            ("theater_square_festival", "writer"),
+        ] {
+            let item = Item::Project {
+                project: Name::new(proj_name),
+            };
+            if !g.can_produce(pid, cid, &item) {
+                continue;
+            }
+            let turns = self.production_build_turns(g, pid, cid, &item);
+            if turns <= turns_left as f64 {
+                // Confirm a Great Person of this class is still earnable.
+                if g.great_person_class_earnable(pid, gp_class) {
+                    return Some(item);
+                }
+            }
+        }
+        None
+    }
+
+    /// J1 (`early_builders_chop`) & J3 (`era_score_pivot`) builder chop/harvest step.
+    /// Returns `None` immediately when both flags are off so baseline is byte-identical.
+    pub(super) fn backbone_early_chop_step(
+        &mut self,
+        g: &mut Game,
+        pid: usize,
+        uid: u32,
+        _strategy: GrandStrategy,
+    ) -> Option<bool> {
+        let cfg = self.backbone.as_ref()?;
+        if !cfg.early_builders_chop && !cfg.era_score_pivot {
+            return None;
+        }
+        let from = g.units.get(&uid)?.pos;
+        let ops_list = ["chop_woods", "chop_rainforest", "clear_marsh", "harvest_resource"];
+
+        // Scan owned tiles within radius 4 for qualifying chops/harvests.
+        let mut best_op: Option<(f64, i32, Pos, String)> = None;
+        for pos in g.map.disk(from, 4) {
+            let Some(tile) = g.map.get(pos) else { continue };
+            let Some(cid) = tile.owner_city else { continue };
+            let Some(city) = g.cities.get(&cid) else { continue };
+            if city.owner != pid || pos == city.pos {
+                continue;
+            }
+            let dist = g.map.distance(from, pos);
+            let head = city.queue.first();
+            let is_wonder = matches!(head, Some(Item::Wonder { .. }));
+            let is_settler_or_district = matches!(
+                head,
+                Some(Item::Unit { unit }) if unit == "settler"
+            ) || matches!(head, Some(Item::District { .. }));
+            let needs_prod = if cfg.early_builders_chop && g.turn <= 45 {
+                is_wonder || is_settler_or_district
+            } else if cfg.era_score_pivot {
+                is_wonder
+            } else {
+                false
+            };
+            let prod_not_wasted = head.is_some_and(|item| {
+                let rem = g.item_remaining_cost_for_city(pid, cid, item);
+                let per_t = g.city_yields(cid).production.max(1.0);
+                rem > per_t
+            });
+            let housing_ok = g.city_housing(city) - city.pop as f64 >= 1.0;
+            let wants_food = cfg.early_builders_chop && g.turn <= 45 && city.pop < 5 && housing_ok;
+
+            for op in g.builder_operations(pid, pos) {
+                if !ops_list.contains(&op.as_str()) {
+                    continue;
+                }
+                let payouts = g.builder_operation_payout(pid, pos, &op);
+                let prod_pay: f64 = payouts
+                    .iter()
+                    .filter(|(k, _)| k == "production")
+                    .map(|(_, v)| *v)
+                    .sum();
+                let food_pay: f64 = payouts
+                    .iter()
+                    .filter(|(k, _)| k == "food")
+                    .map(|(_, v)| *v)
+                    .sum();
+                let mut score = 0.0;
+                if prod_pay > 0.0 && needs_prod && prod_not_wasted {
+                    score += prod_pay * if is_wonder { 2.5 } else { 1.6 } + if is_wonder { 40.0 } else { 15.0 };
+                }
+                if food_pay > 0.0 && wants_food {
+                    score += food_pay * 1.4 + 10.0;
+                }
+                if score <= 0.0 {
+                    continue;
+                }
+                score -= dist as f64 * 4.0;
+                let better = match &best_op {
+                    None => true,
+                    Some((bs, bd, bp, _)) => {
+                        score > *bs + 1e-6 || ((score - *bs).abs() <= 1e-6 && (dist < *bd || (dist == *bd && pos < *bp)))
+                    }
+                };
+                if better {
+                    best_op = Some((score, dist, pos, op));
+                }
+            }
+        }
+
+        if let Some((_, _, target_pos, op)) = best_op {
+            if target_pos == from {
+                let acted = g
+                    .apply(
+                        pid,
+                        &Action::Improve {
+                            unit: uid,
+                            improvement: Name::new(&op),
+                        },
+                    )
+                    .is_ok();
+                if acted {
+                    self.builder_targets.remove(&uid);
+                }
+                return Some(acted);
+            }
+            self.builder_targets.insert(uid, target_pos);
+            let stepped = if self.builder_reach_safety_on() {
+                self.builder_step_out_of_reach(g, pid, uid, target_pos)
+            } else {
+                self.builder_step_toward_barbarian_safe(g, pid, uid, target_pos)
+            };
+            return Some(stepped);
+        }
+
+        // J1 early improvement restriction (<= T32): only improve luxuries and hills mines,
+        // reserving charges for chops/harvests/luxuries/best mines rather than plain farms.
+        if cfg.early_builders_chop && g.turn <= 32 {
+            let mut best_imp: Option<(f64, i32, Pos, String)> = None;
+            for pos in g.map.disk(from, 4) {
+                let Some(tile) = g.map.get(pos) else { continue };
+                let Some(cid) = tile.owner_city else { continue };
+                if g.cities.get(&cid).is_none_or(|c| c.owner != pid)
+                    || tile.improvement.is_some()
+                    || tile.district.is_some()
+                {
+                    continue;
+                }
+                let is_lux = tile
+                    .resource
+                    .as_deref()
+                    .and_then(|r| g.rules.resources.get(r))
+                    .is_some_and(|spec| spec.class == "luxury");
+                let dist = g.map.distance(from, pos);
+                for imp in g.valid_improvements(pid, pos) {
+                    if !g.rules.improvements[imp.as_str()].builder_buildable {
+                        continue;
+                    }
+                    let allow = is_lux || (imp == "mine" && tile.hills);
+                    if !allow {
+                        continue;
+                    }
+                    let score = if is_lux { 100.0 } else { 50.0 } - dist as f64 * 4.0;
+                    let better = match &best_imp {
+                        None => true,
+                        Some((bs, bd, bp, _)) => {
+                            score > *bs + 1e-6 || ((score - *bs).abs() <= 1e-6 && (dist < *bd || (dist == *bd && pos < *bp)))
+                        }
+                    };
+                    if better {
+                        best_imp = Some((score, dist, pos, imp.to_string()));
+                    }
+                }
+            }
+            if let Some((_, _, target_pos, imp)) = best_imp {
+                if target_pos == from {
+                    let acted = g
+                        .apply(
+                            pid,
+                            &Action::Improve {
+                                unit: uid,
+                                improvement: Name::new(&imp),
+                            },
+                        )
+                        .is_ok();
+                    if acted {
+                        self.builder_targets.remove(&uid);
+                    }
+                    return Some(acted);
+                }
+                self.builder_targets.insert(uid, target_pos);
+                let stepped = if self.builder_reach_safety_on() {
+                    self.builder_step_out_of_reach(g, pid, uid, target_pos)
+                } else {
+                    self.builder_step_toward_barbarian_safe(g, pid, uid, target_pos)
+                };
+                return Some(stepped);
+            }
+            // Hold charge briefly if no chop/luxury/mine is ready yet before T32.
+            return Some(false);
+        }
+        None
     }
 
     /// Helper: find a producible cheap Ancient wonder for B4 era-score push.
@@ -1411,8 +1866,21 @@ impl AdvancedAi {
 
             let mut pick: Option<Item> = None;
 
-            if is_capital {
-                // --- CAPITAL OPENER: scout -> scout -> settler -> settler -> trader ---
+            // J3 (`era_score_pivot`): around 10 turns before an era change, if Era Score
+            // is below the Golden threshold, pick the cheapest missing points (high-adj
+            // district +3, game-era wonder +4 with chops, or GP project +1).
+            if cfg.era_score_pivot && g.turn >= 16 {
+                if let Some(turns_left) = self.backbone_era_pivot_turns_left(g, pid) {
+                    let wonders_in_prog: usize = city_ids
+                        .iter()
+                        .filter(|c| matches!(g.cities[c].queue.first(), Some(Item::Wonder { .. })))
+                        .count();
+                    pick = self.backbone_era_pivot_item(g, pid, cid, turns_left, wonders_in_prog);
+                }
+            }
+
+            if pick.is_none() && is_capital {
+                // --- CAPITAL OPENER: scout -> scout -> settler -> settler -> [J1 builder] -> trader ---
                 if self.backbone_state.opening_scouts_started < cfg.opening_scouts {
                     let scout = Item::Unit {
                         unit: crate::name!("scout"),
@@ -1436,6 +1904,16 @@ impl AdvancedAi {
                             pick = Some(mon);
                         }
                     }
+                } else if cfg.early_builders_chop && !self.backbone_state.opening_early_builder_started
+                {
+                    let builder = Item::Unit {
+                        unit: crate::name!("builder"),
+                    };
+                    if g.can_produce(pid, cid, &builder) {
+                        self.backbone_state.opening_early_builder_started = true;
+                        self.backbone_state.early_builders_started += 1;
+                        pick = Some(builder);
+                    }
                 } else if cfg.opening_trader_after_settlers
                     && !self.backbone_state.opening_trader_started
                     && open_trade_slot
@@ -1446,6 +1924,23 @@ impl AdvancedAi {
                     if g.can_produce(pid, cid, &trader) {
                         self.backbone_state.opening_trader_started = true;
                         pick = Some(trader);
+                    }
+                }
+
+                // J1: reach 3 early builders by ~T26 across capital + expansions.
+                if pick.is_none()
+                    && cfg.early_builders_chop
+                    && g.turn >= 18
+                    && g.turn <= 28
+                    && self.backbone_state.early_builders_started < 3
+                    && counts.builders < 2
+                {
+                    let builder = Item::Unit {
+                        unit: crate::name!("builder"),
+                    };
+                    if g.can_produce(pid, cid, &builder) {
+                        self.backbone_state.early_builders_started += 1;
+                        pick = Some(builder);
                     }
                 }
 
@@ -1632,11 +2127,27 @@ impl AdvancedAi {
                         }
                     }
                 }
-            } else {
+            } else if pick.is_none() {
                 // --- NON-CAPITAL CITIES ---
+                // J1: contribute to the 3 early builders by ~T26 (owner built builders in
+                // Rome and Ravenna by T26).
+                if cfg.early_builders_chop
+                    && g.turn >= 17
+                    && g.turn <= 28
+                    && self.backbone_state.early_builders_started < 3
+                    && counts.builders < 2
+                {
+                    let builder = Item::Unit {
+                        unit: crate::name!("builder"),
+                    };
+                    if g.can_produce(pid, cid, &builder) {
+                        self.backbone_state.early_builders_started += 1;
+                        pick = Some(builder);
+                    }
+                }
                 // 1. Monument first before Feudalism in cities lacking one (30 prod = +2 cul/t;
                 //    critical for non-Rome civs to hit PP & Feudalism by T45-48!).
-                if !has_monument && !has_feudalism {
+                if pick.is_none() && !has_monument && !has_feudalism {
                     let mon = Item::Building {
                         building: crate::name!("monument"),
                     };

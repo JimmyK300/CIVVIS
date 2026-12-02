@@ -21966,7 +21966,8 @@ impl AdvancedAi {
                 *value > -1_000.0
                     && Self::production_commitment_is_legal(g, pid, cid, item)
                     && (matches!(item, Item::Wonder { .. })
-                        || g.item_invested_production(cid, item) > 0.0)
+                        || g.item_invested_production(cid, item) > 0.0
+                        || self.backbone_queue_protected(g, pid, cid, item))
             });
             let science_endgame_commitment = committed.as_ref().is_some_and(|(_, item)| {
                 Self::production_commitment_is_legal(g, pid, cid, item)
