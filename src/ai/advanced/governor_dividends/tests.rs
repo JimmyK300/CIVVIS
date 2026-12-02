@@ -102,7 +102,7 @@ fn research_and_revenue_relocations_change_real_orders_and_pay_after_establishme
         assert_eq!(g.players[0].governor_roster[governor].city, Some(new));
         assert_eq!(g.players[0].governor_roster[governor].assigned_turn, g.turn);
         assert!(AdvancedAi::governor_dividend_reading(&g, 0, governor) < before);
-        g.turn += g.standard_duration(g.rules.governors[governor].establish_turns);
+        g.turn += g.rules.governors[governor].establish_turns;
         assert!(AdvancedAi::governor_dividend_reading(&g, 0, governor) > before);
     }
 }
@@ -154,7 +154,7 @@ fn unit_governors_arrive_before_the_existing_job_finishes() {
         } else {
             assert_eq!(g.governor_effect(0, new, "builder_charges"), 0.0);
         }
-        g.turn += g.standard_duration(g.rules.governors[governor].establish_turns);
+        g.turn += g.rules.governors[governor].establish_turns;
         if governor == "magnus" {
             assert!(!g.settler_consumes_population(0, new));
         } else {
@@ -256,7 +256,7 @@ fn amani_gains_a_new_suzerainty_without_trading_away_the_old_one() {
     assert_eq!(g.players[0].governor_roster["amani"].city, Some(second));
     assert_eq!(g.suzerain_of(1), Some(0));
     assert_ne!(g.suzerain_of(2), Some(0), "establishment still takes time");
-    g.turn += g.standard_duration(g.rules.governors["amani"].establish_turns);
+    g.turn += g.rules.governors["amani"].establish_turns;
     assert_eq!(g.suzerain_of(2), Some(0));
 }
 
@@ -281,7 +281,7 @@ fn counterfactuals_leave_the_real_governor_and_yields_unchanged() {
 fn clipped_native_post(template: &Game, turn: u32, governor: &str) -> Game {
     let mut g = template.clone();
     g.turn = turn;
-    let establish = g.standard_duration(g.rules.governors[governor].establish_turns);
+    let establish = g.rules.governors[governor].establish_turns;
     g.players[0]
         .governor_roster
         .get_mut(governor)
@@ -299,7 +299,7 @@ fn native_fresh_boards_eventually_relocate_despite_clipped_establishment_age() {
     let mut moved = None;
     for turn in template.turn..=template.turn + review * 2 {
         let mut fresh = clipped_native_post(&template, turn, "pingala");
-        let establish = fresh.standard_duration(fresh.rules.governors["pingala"].establish_turns);
+        let establish = fresh.rules.governors["pingala"].establish_turns;
         assert!(
             turn - fresh.players[0].governor_roster["pingala"].assigned_turn
                 < fresh.standard_duration(20)
@@ -325,7 +325,7 @@ fn native_replan_frames_do_not_count_as_residence_turns() {
     let (template, mut ai, plan, old, _) = board("pingala", &["researcher"]);
     ai.enable_pingala_follows_research();
     ai.live_governor_assignment_adapter = true;
-    let establish = template.standard_duration(template.rules.governors["pingala"].establish_turns);
+    let establish = template.rules.governors["pingala"].establish_turns;
     for _ in 0..30 {
         let mut fresh = clipped_native_post(&template, template.turn, "pingala");
         ai.relocate_governors_for_dividends(&mut fresh, 0, &plan);
@@ -340,7 +340,7 @@ fn native_post_clock_survives_city_id_remapping_but_not_a_different_post() {
     ai.live_governor_assignment_adapter = true;
     let first = clipped_native_post(&template, template.turn, "pingala");
     ai.observe_governor_posts(&first, 0);
-    let establish = first.standard_duration(first.rules.governors["pingala"].establish_turns);
+    let establish = first.rules.governors["pingala"].establish_turns;
     let mut remapped = clipped_native_post(&template, template.turn + 1, "pingala");
     let mut city = remapped.cities.remove(&old).unwrap();
     let replacement_id = old + 10000;
@@ -397,7 +397,7 @@ fn native_post_clock_resets_for_neutralization_missing_posts_and_clock_rollback(
         .unwrap()
         .disabled_until = 0;
     ai.observe_governor_posts(&g, 0);
-    let establish = g.standard_duration(g.rules.governors["pingala"].establish_turns);
+    let establish = g.rules.governors["pingala"].establish_turns;
     assert_eq!(ai.governor_residence_age(&g, 0, "pingala"), establish);
     g.players[0]
         .governor_roster
@@ -515,7 +515,7 @@ fn launch_post_swap_keeps_both_governors_and_delivers_project_bonus_after_establ
         before,
         "no premature establishment bonus"
     );
-    g.turn += g.standard_duration(g.rules.governors["pingala"].establish_turns);
+    g.turn += g.rules.governors["pingala"].establish_turns;
     assert!((g.item_prod_mult(0, new, Some(&item)) - before - 0.3).abs() < 1e-9);
     assert!(
         AdvancedAi::governor_dividend_reading(&g, 0, "pingala")
@@ -641,7 +641,7 @@ fn launch_post_can_establish_during_construction_without_boosting_the_spaceport(
     ai.relocate_governors_for_dividends(&mut g, 0, &plan);
     assert_eq!(g.players[0].governor_roster["pingala"].city, Some(new));
     assert_eq!(g.players[0].governor_roster["magnus"].city, Some(old));
-    g.turn += g.standard_duration(g.rules.governors["pingala"].establish_turns);
+    g.turn += g.rules.governors["pingala"].establish_turns;
     assert_eq!(g.item_prod_mult(0, new, Some(&item)), before_mult);
 }
 

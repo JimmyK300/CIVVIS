@@ -499,7 +499,7 @@ fn player_cities_name_their_governor_and_spectator_cities_do_not() {
     .expect("the earned title appoints Pingala");
 
     let active_turn =
-        game.turn + game.standard_duration(game.rules.governors["pingala"].establish_turns);
+        game.turn + game.rules.governors["pingala"].establish_turns;
     let observed = observation(&game, 0);
     let city = observed["cities"]
         .as_array()

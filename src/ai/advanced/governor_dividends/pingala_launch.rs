@@ -163,7 +163,7 @@ impl AdvancedAi {
                     .get_mut(name.as_str())
                     .unwrap()
                     .assigned_turn = g.turn.saturating_sub(
-                    g.standard_duration(g.rules.governors[name.as_str()].establish_turns),
+                    g.rules.governors[name.as_str()].establish_turns,
                 );
             }
             let after_rate = project_rate(&probe, pid, cid, item);
