@@ -21966,9 +21966,13 @@ impl AdvancedAi {
                 *value > -1_000.0
                     && Self::production_commitment_is_legal(g, pid, cid, item)
                     && (matches!(item, Item::Wonder { .. })
-                        || g.item_invested_production(cid, item) > 0.0
-                        || self.backbone_queue_protected(g, pid, cid, item))
+                        || g.item_invested_production(cid, item) > 0.0)
             });
+            let backbone_commitment = plan.threatened_city != Some(cid)
+                && committed.as_ref().is_some_and(|(_, item)| {
+                    Self::production_commitment_is_legal(g, pid, cid, item)
+                        && self.backbone_queue_protected(g, pid, cid, item)
+                });
             let science_endgame_commitment = committed.as_ref().is_some_and(|(_, item)| {
                 Self::production_commitment_is_legal(g, pid, cid, item)
                     && self.science_endgame_queue_authoritative(g, pid, item)
@@ -22193,8 +22197,10 @@ impl AdvancedAi {
                     || higher_level_builder_commitment
                     || industrial_zone_commitment
                     || commercial_hub_commitment
+                    || backbone_commitment
             }) && !recovery_preemption
                 && (finish_investment
+                    || backbone_commitment
                     || science_endgame_commitment
                     || live_gp_commitment
                     || domination_research_commitment
