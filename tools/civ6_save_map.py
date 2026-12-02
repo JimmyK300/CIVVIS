@@ -110,6 +110,34 @@ def type_names(cache: Path) -> dict[int, tuple[str, str]]:
     return {h & 0xFFFFFFFF: (t, k) for t, h, k in con.execute("select Type, Hash, Kind from Types")}
 
 
+def slotted_policies(blob: bytes, names: dict[int, tuple[str, str]]) -> list[str]:
+    """Player 0's slotted policy cards (verified on the owner's Online games).
+
+    Each player's slotted cards are stored as an int32 count followed by
+    that many (slot index, policy type hash) pairs. Player 0's list is the
+    first one within 100 kB after the first POLICY_GOD_KING hash (its
+    policy-unlock blocks). Checked against the cards inferred from logged
+    yields in three games (Urban Planning from the first change, Colonization
+    for it in one game) and against each government's slot count.
+    """
+    policy = {h: t for h, (t, k) in names.items() if k == "KIND_POLICY"}
+    god_king = next((h for h, t in policy.items() if t == "POLICY_GOD_KING"), None)
+    if god_king is None:
+        return []
+    anchor = blob.find(struct.pack("<I", god_king))
+    if anchor < 0:
+        return []
+    window = blob[anchor:anchor + 100_000]
+    for at in range(0, len(window) - 12):
+        n = struct.unpack_from("<i", window, at)[0]
+        if not 1 <= n <= 12 or at + 4 + 8 * n > len(window):
+            continue
+        pairs = [struct.unpack_from("<iI", window, at + 4 + 8 * i) for i in range(n)]
+        if all(0 <= s < 16 and h in policy for s, h in pairs):
+            return [policy[h] for s, h in sorted(pairs)]
+    return []
+
+
 def u32(blob: bytes, offset: int) -> int:
     return struct.unpack("<I", blob[offset:offset + 4])[0]
 
@@ -356,7 +384,8 @@ def main(argv: list[str] | None = None) -> int:
           f"{sum(1 for t in tiles if t['cliff_mask'])}, lake plots {sum(1 for t in tiles if t['lake'])}")
     if args.out:
         args.out.write_text(json.dumps({"width": args.width, "height": args.height,
-                                        "plots": tiles, "cities": towns}), encoding="utf-8")
+                                        "plots": tiles, "cities": towns,
+                                        "policies": slotted_policies(blob, names)}), encoding="utf-8")
     if args.tiles_chunk:
         args.tiles_chunk.write_text(json.dumps(tiles_chunk(tiles, args.width, args.height, args.turn)),
                                     encoding="utf-8")
