@@ -14,6 +14,10 @@
   "DISTRICT_WATER_ENTERTAINMENT_COMPLEX"
  ],
  "engine_rules": {
+  "amenities_for_free": {
+   "source": "BBG sql/Base/base.sql:132 (CITY_AMENITIES_FOR_FREE; base GS Expansion2_GlobalParameters.xml:46 sets 0)",
+   "value": 1
+  },
   "amenity_bands": {
    "displeased_floor": -3,
    "ecstatic_growth_pct": 16,
@@ -33,8 +37,8 @@
     "food": 2,
     "production": 2
    },
-   "mode": "legacy / maximum yields, capital only (BBCC setting 1): inferred from the owner's games (decoded worked tiles), lobby setting unconfirmed",
-   "source": "BBG scripts/bbg_script.lua OnBCYCityBuiltLegacy; sql/bbcc"
+   "mode": "capital only (BBCC_SETTING 1), yields maximum (BBCC_SETTING_YIELD 2, the OnBCYCityBuiltLegacy hook): the owner's lobby setting, confirmed by the owner",
+   "source": "BBG scripts/bbg_script.lua OnBCYCityBuiltLegacy; sql/bbcc/bbcc_configvalues.sql"
   },
   "dark_age_threshold_base": {
    "source": "BBG sql/XP1/Other_XP1_or_XP2.sql:364",

@@ -266,6 +266,23 @@ impl Game {
         (city.pop.max(1) as i64 + 1) / 2
     }
 
+    /// Amenities this city needs under the game's rules: one per two
+    /// citizens (`CITY_POP_PER_AMENITY`), rounded up, less
+    /// `CITY_AMENITIES_FOR_FREE`. Base GS frees none (so this is
+    /// [`Self::city_amenities_required`]); BBG frees one
+    /// (`sql/Base/base.sql:132`, "Free amenity on new city"), so cities of 1
+    /// and 2 need none, 3 and 4 need one. Read as one free Amenity per city
+    /// rather than an exempt first citizen: on the owner's games the two
+    /// readings differ only at even population, and the free Amenity fits
+    /// seven more logged city rows than the exemption and misses three.
+    pub fn city_amenities_needed(&self, city: &City) -> i64 {
+        let need = Self::city_amenities_required(city);
+        match &self.rules.engine_rules.amenities_for_free {
+            Some(free) => (need - free.value as i64).max(0),
+            None => need,
+        }
+    }
+
     /// `luxury_amenity_allocations_uncached` values every city in the empire, so asking
     /// each of N cities for its Amenities cost N * N of these. Under a memo
     /// scope each city is valued once.
@@ -617,7 +634,7 @@ impl Game {
             .map(|city| {
                 (
                     city.id,
-                    self.city_local_amenities(city) - Self::city_amenities_required(city),
+                    self.city_local_amenities(city) - self.city_amenities_needed(city),
                 )
             })
             .collect();
@@ -656,7 +673,7 @@ impl Game {
 
     pub fn city_amenity_surplus(&self, city: &City) -> i64 {
         self.city_amenities(city)
-            - Self::city_amenities_required(city)
+            - self.city_amenities_needed(city)
             - self.players[city.owner].bankruptcy_amenity_penalty
     }
 

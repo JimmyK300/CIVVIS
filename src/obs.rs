@@ -2312,7 +2312,7 @@ fn live_city_json(
         "yields": yields_json(&yields),
         "housing": g.city_housing(city),
         "amenities": g.city_amenities(city),
-        "amenities_required": Game::city_amenities_required(city),
+        "amenities_required": g.city_amenities_needed(city),
         "amenity_surplus": g.city_amenity_surplus(city),
         "happiness": g.city_happiness(city),
         "power_demand": g.city_power_demand(city),

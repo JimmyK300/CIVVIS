@@ -1850,6 +1850,9 @@ pub struct EngineRules {
     pub dark_age_threshold_base: Option<RuleValue>,
     /// `Happinesses` yield/growth percentages and the Displeased floor.
     pub amenity_bands: Option<AmenityBands>,
+    /// `CITY_AMENITIES_FOR_FREE`: citizens that need no Amenity before the
+    /// one-per-two rule (base GS sets 0; BBG sets 1).
+    pub amenities_for_free: Option<RuleValue>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]

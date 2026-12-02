@@ -215,3 +215,32 @@ fn bbg_trajan_monument_waits_for_early_empire() {
     let later = g.place_city(0, pos, None);
     assert!(g.cities[&later].buildings.contains(&monument));
 }
+
+/// BBG `sql/Base/base.sql:132` sets CITY_AMENITIES_FOR_FREE to 1 (base GS
+/// `Expansion2_GlobalParameters.xml:46` sets 0): one Amenity a city needs is
+/// free, so cities of 1 and 2 need none, 3 and 4 one, 5 two.
+#[test]
+fn bbg_frees_one_amenity_per_city() {
+    let need = |g: &mut Game, pop: i32| {
+        let pos = plain_site(g, false, "plains");
+        let cid = g.place_city(0, pos, None);
+        g.cities.get_mut(&cid).unwrap().pop = pop;
+        let city = g.cities[&cid].clone();
+        (g.city_amenities_needed(&city), Game::city_amenities_required(&city))
+    };
+    let mut base = game("online");
+    assert_eq!(need(&mut base, 1), (1, 1));
+    assert_eq!(need(&mut base, 3), (2, 2));
+    let mut g = bbg_game("online");
+    assert_eq!(g.rules.engine_rules.amenities_for_free.as_ref().unwrap().value, 1.0);
+    let needs: Vec<i64> = (1..=5).map(|pop| need(&mut g, pop).0).collect();
+    assert_eq!(needs, vec![0, 0, 1, 1, 2]);
+}
+
+/// BBG `sql/Base/base.sql:133`: the Palace gives 1 Amenity (base GS
+/// `Expansion2_Buildings.xml:117-119` gives 2). Data in the overlay.
+#[test]
+fn bbg_palace_gives_one_amenity() {
+    assert_eq!(Rules::shipped().buildings["palace"].amenity, 2.0);
+    assert_eq!(bbg_rules().buildings["palace"].amenity, 1.0);
+}

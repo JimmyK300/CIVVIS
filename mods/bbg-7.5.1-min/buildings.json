@@ -29,6 +29,9 @@
  "ordu": {
   "cost": 90
  },
+ "palace": {
+  "amenity": 1
+ },
  "seaport": {
   "cost": 360
  },
