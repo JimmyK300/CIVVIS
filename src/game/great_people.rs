@@ -508,10 +508,23 @@ impl Game {
                 }
             }
         }
-        let mult = 1.0
-            + (self.gov_effects(pid).great_people_pct
-                + self.policy_effect(pid, crate::name!("great_people_pct")))
-                / 100.0;
+        // Read from the game binary (binary_rules.md P3.4 with the P5.8
+        // correction, both builds): the player percentage (policies + the
+        // government's GOVERNMENTBONUS_GREAT_PEOPLE) applies as a
+        // ratio rounded down to 1/256 first: r = floor(256 x pct / 100), then
+        // total += floor(total x r / 256) in 24.8 fixed point (+15 % is 38/256).
+        let pct = self.gov_effects(pid).great_people_pct
+            + self.policy_effect(pid, crate::name!("great_people_pct"));
+        // The read test is `pct > 0`; that would make Collectivism's -50 % a
+        // no-op, so a negative sum is still applied here (inferred, unverified).
+        let player_pct = |amount: f64| -> f64 {
+            if pct == 0.0 {
+                return amount;
+            }
+            let ratio = (256.0 * pct / 100.0 + 1e-9).floor();
+            let fixed = (amount * 256.0 + 1e-6).floor();
+            (fixed + (fixed * ratio / 256.0).floor()) / 256.0
+        };
         for (t, amt) in earn.iter_mut() {
             let congress_mult = if self.congress_effect_active("patronage", "A", t) {
                 2.0
@@ -520,7 +533,7 @@ impl Game {
             } else {
                 1.0
             };
-            *amt *= mult * congress_mult;
+            *amt = player_pct(*amt) * congress_mult;
         }
         earn
     }

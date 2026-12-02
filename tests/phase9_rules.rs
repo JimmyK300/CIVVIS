@@ -239,3 +239,25 @@ fn improvement_housing_halves_pool_once_and_floor() {
     assert_eq!(farms(4), 2.0);
     assert_eq!(farms(5), 2.0);
 }
+
+/// Rule 2e (P3.4, corrected in P5.8 for both builds): the player's Great
+/// Person percentage is applied through a ratio floored to 1/256:
+/// +15 % is 38/256 (14.84 %), so 10 points become 10 + floor(2560 x 38 / 256)/256.
+#[test]
+fn great_person_player_percentage_is_a_256th_ratio() {
+    let mut g = game(false);
+    let spot = sites(&g, 1)[0];
+    let cid = g.place_city(0, spot, None);
+    let pos = *g.cities[&cid].owned_tiles.iter().find(|p| **p != g.cities[&cid].pos).unwrap();
+    assert!(g.complete_saved_item(0, cid, &Item::District { district: Name::new("campus"), pos }));
+    let before = g.great_person_points_per_turn(0).get("scientist").copied().unwrap_or(0.0);
+    assert!(before > 0.0);
+    // Classical Republic: GOVERNMENTBONUS_GREAT_PEOPLE +15 %.
+    assert_eq!(g.rules.governments["classical_republic"].effects.great_people_pct, 15.0);
+    g.players[0].government = Some("classical_republic".to_string());
+    let after = g.great_person_points_per_turn(0)["scientist"];
+    let fixed = (before * 256.0).floor();
+    let want = (fixed + (fixed * 38.0 / 256.0).floor()) / 256.0;
+    assert_eq!(after, want, "{before} at +15 %: ratio 38/256, not 1.15");
+    assert!(after < before * 1.15);
+}
