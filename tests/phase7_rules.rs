@@ -152,3 +152,29 @@ fn saved_wonders_stand_on_their_saved_plots() {
     assert!(g.complete_saved_item(0, cid, &wonder), "a second load is a no-op");
 }
 
+/// Singapore's suzerain bonus (MINOR_CIV_SINGAPORE_PRODUCTION_PER_MAJOR_TRADE_PARTNER)
+/// ships as MODIFIER_PLAYER_ADJUST_TRADE_ROUTE_YIELD_FOR_INTERNATIONAL, Amount 2:
+/// +2 Production on every international route, a city-state destination
+/// included (the owner's g4b trade log: 3 Production at the origin of routes
+/// to Singapore, Samarkand and a Maori city under Caravansaries).
+#[test]
+fn singapore_pays_every_international_route() {
+    let route_production = |singapore_ours: bool| {
+        let mut g = game(false);
+        for civic in ["code_of_laws", "foreign_trade"] {
+            g.players[0].civics.insert(Name::new(civic));
+        }
+        let (a, b) = sites(&g);
+        let origin = g.place_city(0, a, None);
+        let (ours, rival) = if singapore_ours { (3, 0) } else { (0, 3) };
+        g.load_saved_city_state("Singapore", 0, ours, 1, rival).unwrap();
+        let samarkand = g.load_saved_city_state("Samarkand", 0, 1, 1, 0).unwrap();
+        let dest = g.place_city(samarkand, b, None);
+        let (x, y) = civvis::hex::axial_to_offset(a.0, a.1);
+        let trader = civvis::owner_replay::place_unit(&mut g, "trader", 0, x, y);
+        let before = g.city_yields_model(origin).production;
+        g.apply(0, &civvis::game::Action::TradeRoute { unit: trader, city: dest }).expect("route starts");
+        g.city_yields_model(origin).production - before
+    };
+    assert!((route_production(true) - route_production(false) - 2.0).abs() < 1e-9);
+}

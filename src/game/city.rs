@@ -2316,22 +2316,21 @@ impl Game {
             ys.production += per_resource * improved_resources.len() as f64;
         }
         if self.grants_city_state_unique_bonus(city.owner, "Singapore") {
-            let partners: BTreeSet<usize> = self
+            // MINOR_CIV_SINGAPORE_PRODUCTION_PER_MAJOR_TRADE_PARTNER ships as
+            // MODIFIER_PLAYER_ADJUST_TRADE_ROUTE_YIELD_FOR_INTERNATIONAL,
+            // Amount 2: +2 Production on every international route of the
+            // suzerain, a city-state destination included. The owner's g4b
+            // trade log shows it: with Singapore's suzerainty and
+            // Caravansaries (+1) every route out logs 3 Production at its
+            // origin, to Singapore, to Samarkand and to a Maori city alike.
+            let international = self
                 .routes
                 .iter()
                 .filter(|route| route.origin == cid)
-                .filter_map(|route| {
-                    self.cities
-                        .get(&route.dest)
-                        .map(|destination| destination.owner)
-                })
-                .filter(|owner| {
-                    *owner != city.owner
-                        && !self.players[*owner].is_minor
-                        && !self.players[*owner].is_barbarian
-                })
-                .collect();
-            ys.production += 2.0 * partners.len() as f64;
+                .filter_map(|route| self.cities.get(&route.dest).map(|destination| destination.owner))
+                .filter(|owner| *owner != city.owner && !self.players[*owner].is_barbarian)
+                .count();
+            ys.production += 2.0 * international as f64;
         }
         // Public Transport pays per Neighborhood, not once per city, and its
         // Food and Production are banded by that district's own tile Appeal:
