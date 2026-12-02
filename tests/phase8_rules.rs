@@ -246,6 +246,13 @@ fn boosts_round_below_forty_percent_and_switching_keeps_progress() {
     assert_eq!(g.players[0].research.as_deref(), Some(b.as_str()));
     g.apply(0, &civvis::game::Action::Research { tech: Name::new(&a) }).unwrap();
     assert_eq!(g.players[0].research_progress, 7.0, "{a} kept its 7");
+    // Civics pay 40% floored: the logs need 8 for Foreign Trade at 20.
+    let civic = "foreign_trade";
+    g.players[0].civics.insert(Name::new("code_of_laws"));
+    g.players[0].boosted_civics.insert(Name::new(civic));
+    g.apply(0, &civvis::game::Action::Civic { civic: Name::new(civic) }).unwrap();
+    assert_eq!(g.civic_cost(civic), 20.0);
+    assert_eq!(g.players[0].civic_progress, 8.0);
 }
 
 /// Rule 5: food to grow is floor((15 + 8(p-1) + (p-1)^1.5) x speed), the

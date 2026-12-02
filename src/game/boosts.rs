@@ -36,7 +36,16 @@ impl Game {
     pub(super) fn pay_node_boost(&mut self, pid: usize, name: &str, techs: bool) {
         let fraction = self.node_boost_frac(pid, name, techs);
         let cost = if techs { self.tech_cost(name) } else { self.civic_cost(name) };
-        let amount = Self::boost_amount(cost, fraction);
+        // Technologies: the rounding read from the binary. Civics: the report
+        // only infers the Inspiration to be identical, and the owner's logs
+        // disagree: Foreign Trade (20 at Online) finishes on the logged turn
+        // in games 2, 4, g4b and g6 only with an Inspiration of 8 (40%), not
+        // 7, so a civic gets floor(p x c / 100).
+        let amount = if techs {
+            Self::boost_amount(cost, fraction)
+        } else {
+            ((fraction * 100.0).round() * cost.round() / 100.0).floor()
+        };
         let key = Name::new(name);
         let player = &mut self.players[pid];
         let current = if techs { player.research.as_deref() } else { player.civic.as_deref() };
