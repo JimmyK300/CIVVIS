@@ -654,12 +654,17 @@ impl Game {
         if self.district_is_family(Name::new(district), crate::name!("spaceport")) {
             return spec.cost;
         }
-        // COST_PROGRESSION_NUM_UNDER_AVG_PLUS_TECH truncates the leading
-        // tree ratio to a whole percentage point before applying the 1x-10x
-        // multiplier (for example, 5/77 = 6%, not 6.49%).
-        let progress = self.game_progress_ratio(pid);
-        let scaled = (spec.cost * (1.0 + 9.0 * progress)).floor();
-        (scaled * (1.0 - self.district_underbuilt_discount(pid, district, purchased))).floor()
+        // COST_PROGRESSION_NUM_UNDER_AVG_PLUS_TECH (read from the game
+        // binary, see binary_rules.md pass 1 section 7): the under-built
+        // discount first, `(100 - Param1) x c / 100`, then GAME_PROGRESS with
+        // GAME_COST_ESCALATION 1000, `c + ((10c - c) x P) / 100`, in whole
+        // numbers truncated at each step, P a whole percent (5/77 = 6%).
+        let discount = self.district_underbuilt_discount(pid, district, purchased);
+        let mut c = spec.cost.round() as i64;
+        if discount > 0.0 {
+            c = (100 - (discount * 100.0).round() as i64) * c / 100;
+        }
+        self.game_progress_cost(pid, c as f64, 1000.0)
     }
 
     /// Keep only the sites the host's own placement offer includes, when the

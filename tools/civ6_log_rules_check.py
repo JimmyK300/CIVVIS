@@ -152,6 +152,11 @@ def ruleset_from_install(root: Path) -> Ruleset:
     return rules
 
 
+# The progression arithmetic read from the game binary; --fitted keeps the
+# earlier fitted float formula for comparison.
+BINARY_ARITHMETIC = True
+
+
 def progress(techs: int, civics: int, rules: Ruleset) -> float:
     ratio = max(techs / rules.techs, civics / rules.civics)
     return math.floor(100 * ratio + 1e-9) / 100
@@ -164,6 +169,19 @@ def expected(rules: Ruleset, item: str, speed_pct: int, techs: int, civics: int,
         return None
     cost, model, param = spec
     p = progress(techs, civics, rules)
+    if BINARY_ARITHMETIC:
+        # Read from the game binary (binary_rules.md pass 1 section 7): whole
+        # numbers truncated at each step, P a whole percent, speed last.
+        c, p1, pct = int(round(cost)), int(round(param)), int(round(100 * p))
+        if model == "COST_PROGRESSION_PREVIOUS_COPIES":
+            c = c + p1 * copies
+        elif model == "COST_PROGRESSION_GAME_PROGRESS":
+            c = c + ((c * p1 // 100 - c) * pct) // 100
+        elif model == "COST_PROGRESSION_NUM_UNDER_AVG_PLUS_TECH":
+            if under_average:
+                c = (100 - p1) * c // 100
+            c = c + ((c * 1000 // 100 - c) * pct) // 100
+        return c * speed_pct // 100
     if model == "COST_PROGRESSION_PREVIOUS_COPIES":
         standard = cost + param * copies
     elif model == "COST_PROGRESSION_GAME_PROGRESS":
@@ -374,7 +392,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--fixture", type=Path,
                         help="write the base-rules rows a simulator must reproduce (needs --install)")
     parser.add_argument("--source", default="", help="provenance text stored in the fixture")
+    parser.add_argument("--fitted", action="store_true",
+                        help="use the earlier fitted float progression instead of the binary's")
     args = parser.parse_args(argv)
+    global BINARY_ARITHMETIC
+    BINARY_ARITHMETIC = not args.fitted
     owners = city_owner_map(args.cache)
     report = []
     cache_rules = ruleset_from_cache(args.cache)

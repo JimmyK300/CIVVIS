@@ -44,6 +44,17 @@ impl Game {
         }
     }
 
+    /// COST_PROGRESSION_GAME_PROGRESS in the game's whole-number steps (read
+    /// from the game binary, see binary_rules.md pass 1 section 7):
+    /// `c + ((c x Param1 / 100 - c) x P) / 100`, each division truncated, P
+    /// the player's game-progress whole percent. Speed scaling comes after.
+    pub fn game_progress_cost(&self, pid: usize, cost: f64, param1: f64) -> f64 {
+        let c = cost.round() as i64;
+        let p1 = param1.round() as i64;
+        let progress = (self.game_progress_ratio(pid) * 100.0).round() as i64;
+        (c + ((c * p1 / 100 - c) * progress) / 100) as f64
+    }
+
     pub(in crate::game) fn base_item_cost(&self, item: &Item) -> f64 {
         match item {
             Item::Formation { unit, formation } => {
@@ -87,7 +98,7 @@ impl Game {
                     || self.rules.units[unit].cost_progression_max_pct > 0.0 =>
             {
                 let spec = &self.rules.units[unit];
-                let mut standard = standard;
+                let mut standard = standard.round();
                 if spec.cost_progression_per_copy > 0.0 {
                     // COST_PROGRESSION_PREVIOUS_COPIES: every copy this
                     // player trained or bought (`trained:<unit>` counts both).
@@ -101,9 +112,7 @@ impl Game {
                 }
                 if spec.cost_progression_max_pct > 0.0 {
                     // COST_PROGRESSION_GAME_PROGRESS, as for projects below.
-                    standard *= 1.0
-                        + (spec.cost_progression_max_pct / 100.0 - 1.0)
-                            * self.game_progress_ratio(pid);
+                    standard = self.game_progress_cost(pid, standard, spec.cost_progression_max_pct);
                 }
                 self.scaled_production_cost(standard)
             }
@@ -114,14 +123,9 @@ impl Game {
                 if maximum <= 0.0 {
                     self.scaled_production_cost(standard)
                 } else {
-                    // GAME_PROGRESS linearly interpolates from the base to
-                    // Param1 percent of base; 1500 therefore caps at 15x.
-                    self.game_speed
-                        .scale(
-                            standard
-                                * (1.0 + (maximum / 100.0 - 1.0) * self.game_progress_ratio(pid)),
-                        )
-                        .floor()
+                    // GAME_PROGRESS runs from the base to Param1 percent of
+                    // it; 1500 therefore caps at 15x.
+                    self.scaled_production_cost(self.game_progress_cost(pid, standard, maximum))
                 }
             }
             _ => self.item_cost(item),

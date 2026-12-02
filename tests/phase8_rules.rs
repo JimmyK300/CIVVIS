@@ -316,3 +316,22 @@ fn the_owners_twenty_one_age_outcomes_follow_the_read_thresholds() {
     assert_eq!(Game::golden_age_threshold_for_speed(speed, 1, 1, 0, 0), 22);
     assert_eq!(Game::golden_age_threshold_for_speed(speed, 1, 3, 0, 0), 24);
 }
+
+/// Rule 7: cost progressions in whole numbers truncated at each step, speed
+/// last (read from the game binary): GAME_PROGRESS `c + ((c x p1/100 - c)
+/// x P) / 100`. With 16 of 61 civics (P = 26): 54 at GAME_COST_ESCALATION
+/// 1000 is 54 + trunc(486 x 26 / 100) = 180 (the float rule gave 180.36).
+/// The log fit with this arithmetic: 2612 / 2630 in the owner's game
+/// (unchanged), 1995 / 2053 in g4b's (one more than the float rule).
+#[test]
+fn cost_progressions_truncate_at_each_step_before_the_speed() {
+    let (mut g, cid) = one_city();
+    let _ = cid;
+    let civics: Vec<Name> = g.rules.civics.keys().copied().take(16).collect();
+    g.players[0].techs.clear();
+    g.players[0].civics = civics.into_iter().collect();
+    assert_eq!(g.game_progress_cost(0, 54.0, 1000.0), 180.0);
+    assert_eq!(g.game_progress_cost(0, 25.0, 1500.0), 25.0 + (350 * 26 / 100) as f64);
+    g.players[0].civics.clear();
+    assert_eq!(g.game_progress_cost(0, 54.0, 1000.0), 54.0, "P = 0");
+}

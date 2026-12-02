@@ -60,36 +60,30 @@ impl Game {
             .map(|(id, spec)| (id.as_str(), spec))
     }
 
-    /// Price of a Great Person when it joins the timeline: its era's base
-    /// cost (`Eras.GreatPersonBaseCost`) times (1 + 0.3 d)^d for a person d
-    /// eras ahead, scaled by game speed and, when surcharged, floored to a
-    /// multiple of 5.
+    /// Price of a Great Person when it joins the timeline (read from the
+    /// game binary, see binary_rules.md pass 1 section 11 and P3.4): its
+    /// era's base cost (`Eras.GreatPersonBaseCost`); for a person k eras
+    /// ahead of the world era, k times `cost += (k x cost x 30) / 100` in
+    /// whole numbers (one era ahead x1.3, two eras x1.6 twice), skipped
+    /// while the world is still in the game's start era; then the speed's
+    /// SpeedScale (floored); then down to a multiple of 5.
     ///
-    /// Fitted on all 173 "Added to Present Timeline" rows of four real Online
-    /// games (`Game_GreatPeople.csv`, 2026-12-02; was 102/173):
-    /// - d counts from the world era but never from before Classical: the
-    ///   Ancient era prices Classical people at base (17 rows);
-    /// - people placed on the timeline at game start carry no surcharge (a
-    ///   Medieval engineer at 60, a Renaissance artist at 120 in the Ancient
-    ///   era);
-    /// - writers, artists and musicians are surcharged like everyone else
-    ///   (Murasaki 75, Shakespeare 155, El Greco 270). Prophets are all
-    ///   Classical, so their exemption is untested and kept;
-    /// - 78 -> 75, 156 -> 155, 273 -> 270, 307.2 -> 305, 537.6 -> 535. Flooring
-    ///   to 10 at Standard before scaling fits the same rows; Standard itself
-    ///   is unobserved.
+    /// The binary report's recomputation of every "Added to Present
+    /// Timeline" cost in the owner's five Online sessions matched 270 of 270;
+    /// this engine's earlier fit, (1 + 0.3 d)^d in floats with d counted from
+    /// Classical, matched the 173 rows it was fitted on.
     fn great_person_market_cost(&self, person: &crate::rules::GreatPersonSpec) -> f64 {
-        let difference = if person.kind == "prophet" || self.turn <= 1 {
+        let ahead = if self.world_era == self.start_era {
             0
         } else {
-            person.era.saturating_sub(self.world_era.max(1))
+            person.era.saturating_sub(self.world_era) as i64
         };
-        if difference == 0 {
-            return self.game_speed.scale(person.cost);
+        let mut cost = person.cost.round() as i64;
+        for _ in 0..ahead {
+            cost += ahead * cost * 30 / 100;
         }
-        let surcharged = person.cost
-            * (1.0 + 0.3 * difference as f64).powi(difference.try_into().unwrap_or(i32::MAX));
-        (self.game_speed.scale(surcharged) / 5.0 + 1e-9).floor() * 5.0
+        let scaled = cost * i64::from(self.game_speed.cost_percent()) / 100;
+        (scaled - scaled % 5) as f64
     }
 
     /// Record the price of every currently exposed class offer. Existing
