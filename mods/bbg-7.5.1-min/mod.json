@@ -14,6 +14,11 @@
   "DISTRICT_WATER_ENTERTAINMENT_COMPLEX"
  ],
  "engine_rules": {
+  "pen_brush_and_voice_per_district": {
+   "culture": 2,
+   "gold": 1,
+   "source": "cache CommemorationModifiers COMMEMORATION_CULTURAL_DISTRICTCULTURE Amount 2, COMMEMORATION_CULTURAL_DISTRICTGOLD Amount 1 (EFFECT_ADJUST_CITY_YIELD_PER_DISTRICT, owner PLAYER_HAS_GOLDEN_AGE)"
+  },
   "amani_trade_city_yields": {
    "food": 2,
    "production": 2,

@@ -1860,6 +1860,11 @@ pub struct EngineRules {
     /// on plot properties set by `scripts/bbg_script.lua`
     /// Amani_RecalculateCity). Not part of the route, so not in the trade log.
     pub amani_trade_city_yields: Option<FoodProduction>,
+    /// The Classical/Medieval cultural Dedication's Golden-Age yields per
+    /// district in each city (`COMMEMORATION_CULTURAL_DISTRICTCULTURE` /
+    /// `_DISTRICTGOLD`, EFFECT_ADJUST_CITY_YIELD_PER_DISTRICT). Base rules pay
+    /// +1 Culture; BBG 7.5.1 pays +2 Culture and +1 Gold.
+    pub pen_brush_and_voice_per_district: Option<Yields>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]

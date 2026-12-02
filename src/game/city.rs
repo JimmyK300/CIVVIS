@@ -2634,11 +2634,19 @@ impl Game {
         ys.production += strategic_production * improved_strategics;
         ys.faith += strategic_faith * improved_strategics;
         if self.dedication_active(city.owner, "pen_brush_and_voice") {
-            ys.culture += city
+            let n = city
                 .districts
                 .iter()
                 .filter(|(district, position)| self.district_is_active(city, district, **position))
                 .count() as f64;
+            match self.rules.engine_rules.pen_brush_and_voice_per_district {
+                Some(per) => {
+                    let mut add = per;
+                    add.scale(n);
+                    ys.add(add);
+                }
+                None => ys.culture += n,
+            }
         }
         if self.dedication_active(city.owner, "free_inquiry") {
             for (district, position) in &city.districts {

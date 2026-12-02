@@ -79,6 +79,14 @@ struct Script {
     producing: Vec<Produce>,
     #[serde(default)]
     turns: BTreeMap<u32, TurnScript>,
+    /// The human's age (for --state): "golden", "dark", "heroic" or
+    /// "normal", from DynamicEmpires.csv at the last era change.
+    #[serde(default)]
+    age: Option<String>,
+    /// Dedications chosen at the last era change (for --state), CIVVIS
+    /// names (`pen_brush_and_voice`).
+    #[serde(default)]
+    dedications: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -518,6 +526,11 @@ fn main() {
         }
         if let Some(turn) = script.turn {
             game.turn = turn;
+        }
+        if let Some(age) = &script.age {
+            game.players[0].age = age.clone();
+            game.players[0].dedications = script.dedications.iter().cloned().collect();
+            loaded.push(json!({"age": age, "dedications": script.dedications, "ok": true}));
         }
         for g in &script.governors {
             // Amani sits in a city-state's city, placed above when a route
