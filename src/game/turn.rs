@@ -264,6 +264,13 @@ impl Game {
         self.players[pid].faith += faith;
     }
 
+    /// [`Self::turn_science_and_culture`] over all of `pid`'s cities: what
+    /// the research and civic step would spend if the turn ended now.
+    pub fn player_turn_science_and_culture(&self, pid: usize) -> (f64, f64) {
+        let cities = self.player_city_ids(pid);
+        self.turn_science_and_culture(pid, &cities)
+    }
+
     /// This turn's Science and Culture for `pid` as the research and civic
     /// step reads them, before the cities run: every city's current yields,
     /// founder beliefs, policy income and alliance shares; an arena's grant;
@@ -605,24 +612,6 @@ impl Game {
         let mut grew = false;
         let mut grew_to: Option<i64> = None;
         {
-            let need = self.growth_cost(self.cities[&cid].pop);
-            let next_need = self.growth_cost(self.cities[&cid].pop + 1);
-            let city = self.cities.get_mut(&cid).unwrap();
-            city.food += surplus;
-            if city.food >= need {
-                city.pop += 1;
-                city.food -= need;
-                // The store never carries a whole next threshold (read from
-                // the game binary, see binary_rules.md pass 1 section 9).
-                if city.food > next_need {
-                    city.food = next_need - 1.0;
-                }
-                grew = true;
-                grew_to = Some(city.pop as i64);
-            } else if city.food < 0.0 {
-                city.pop = (city.pop - 1).max(1);
-                city.food = 0.0;
-            }
             // What reaches the item this step (read from the game binary, see
             // binary_rules.md P2.2): (this turn's production + the overflow
             // carried from last turn) x the item's own multiplier, unrounded.
@@ -659,12 +648,6 @@ impl Game {
             } else if !district_project_stalled {
                 self.cities.get_mut(&cid).unwrap().production += produced;
             }
-        }
-        if grew {
-            self.apply_growth_pressure(cid);
-        }
-        if let Some(pop) = grew_to {
-            self.note_city_size_moment(pid, pop);
         }
         let queue_head = self.cities[&cid].queue.first().cloned();
         if let Some(item) = queue_head {
@@ -709,6 +692,38 @@ impl Game {
                     }
                 }
             }
+        }
+        // Growth after production (read from the game binary, binary_rules.md
+        // P2.2: each city runs production -> growth -> borders): a Settler
+        // finished this turn takes its citizen first, and the store is then
+        // judged against the smaller city's threshold. The surplus is the one
+        // worked out from the yields at the start of the city's turn. (Owner
+        // game 6, Rome T10: Settler 42/40 and still 2 citizens at T11.)
+        {
+            let need = self.growth_cost(self.cities[&cid].pop);
+            let next_need = self.growth_cost(self.cities[&cid].pop + 1);
+            let city = self.cities.get_mut(&cid).unwrap();
+            city.food += surplus;
+            if city.food >= need {
+                city.pop += 1;
+                city.food -= need;
+                // The store never carries a whole next threshold (read from
+                // the game binary, see binary_rules.md pass 1 section 9).
+                if city.food > next_need {
+                    city.food = next_need - 1.0;
+                }
+                grew = true;
+                grew_to = Some(city.pop as i64);
+            } else if city.food < 0.0 {
+                city.pop = (city.pop - 1).max(1);
+                city.food = 0.0;
+            }
+        }
+        if grew {
+            self.apply_growth_pressure(cid);
+        }
+        if let Some(pop) = grew_to {
+            self.note_city_size_moment(pid, pop);
         }
         if self.annexes_tiles_with_own_yields(pid)
             && !self.congress_effect_active("border_control_treaty", "B", &pid.to_string())
