@@ -25,7 +25,7 @@
 use civvis::game::{Action, Game, GameOptions, Item};
 use civvis::name::Name;
 use civvis::owner_replay::{
-    align_owned_plots, apply_decoded_map, blank_game, force_worked_plots, place_decoded_cities,
+    align_owned_plots, apply_decoded_map, blank_game, force_worked_plots, lock_decoded_plots, place_decoded_cities,
     place_unit, teleport_unit, DecodedMap,
 };
 use serde::Deserialize;
@@ -110,6 +110,10 @@ struct SavedGovernor {
     promotions: Vec<String>,
     #[serde(default)]
     established: bool,
+    /// Amani in a city-state: its roster name, so its city can be placed on
+    /// `city` when no trade route has placed it (`--sync` replays).
+    #[serde(default)]
+    foreign: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -139,9 +143,73 @@ struct TurnScript {
     /// Policy cards slotted this turn (the log carries no card ids: inferred).
     #[serde(default)]
     policies: Vec<String>,
-    /// Trade routes the owner started this turn (origin and destination plots).
+    /// Trade routes the owner started this turn (origin and destination plots;
+    /// `foreign` names a city-state's or another civilization's city).
     #[serde(default)]
     trade: Vec<Route>,
+    // ---- Phase 10: the human's decisions as the save at the start of this
+    // turn has them (`--sync` replays). Each is the whole set, not a change.
+    /// Governors: assignment and promotions. A governor seen for the first
+    /// time, or in a new city, counts as assigned on the previous turn and the
+    /// engine's establishment rule takes it from there.
+    #[serde(default)]
+    governors: Option<Vec<SavedGovernor>>,
+    /// City-states met and the envoys in them (ours, and the strongest rival's).
+    #[serde(default)]
+    city_states: Option<Vec<SavedCityState>>,
+    /// Dedications chosen at the last era change (from DynamicEmpires.csv).
+    #[serde(default)]
+    dedications: Option<Vec<String>>,
+    /// The age as the log has it; applied only with `--force-age`.
+    #[serde(default)]
+    age: Option<String>,
+    /// Purchases made during this turn, inferred from the saves and logs.
+    #[serde(default)]
+    purchases: Vec<Purchase>,
+    /// Trade-route slots from Great People activated so far.
+    #[serde(default)]
+    great_person_trade_capacity: Option<i64>,
+    /// Eurekas and Inspirations the log shows the owner earning this turn
+    /// (Game_Boosts.csv, `TECH_*` / `CIVIC_*`); paid only when the replay has
+    /// not paid them already (its passive world cannot meet, explore or kill).
+    #[serde(default)]
+    boosts: Vec<String>,
+    /// Gold and Faith that reached the owner's treasury this turn with no
+    /// income behind them in the log (goody huts, rewards): the balance change
+    /// minus the turn's yield, when at least 5.
+    #[serde(default)]
+    lump_gold: f64,
+    #[serde(default)]
+    lump_faith: f64,
+    /// Goody huts the owner entered this turn (DynamicEmpires.csv) that left
+    /// no gold or faith lump: each becomes a credit for one boost (inferred:
+    /// a hut's Eureka or Inspiration is logged nowhere).
+    #[serde(default)]
+    goody_huts_unexplained: i64,
+    /// Techs and civics the next save has that this turn's save lacks
+    /// (`TECH_*` / `CIVIC_*`): finished at the end of this turn in the real game.
+    #[serde(default)]
+    completes: Vec<String>,
+}
+
+/// A purchase made during the turn (inferred from the saves and logs by
+/// `phase10/scripts/infer.py`; see its header).
+#[derive(Deserialize, Default)]
+struct Purchase {
+    /// "building" (bought), "free_building" (granted, no gold), "plot",
+    /// "unit_spend" (units bought; the save does not say which).
+    kind: String,
+    #[serde(default)]
+    city: (i32, i32),
+    #[serde(default)]
+    item: Option<String>,
+    #[serde(default)]
+    at: Option<(i32, i32)>,
+    /// unit_spend: the logged spend of the turn (balance residual against the
+    /// maintenance baseline), of which the engine price of the turn's other
+    /// purchases is deducted first.
+    #[serde(default)]
+    logged_spend_total: f64,
 }
 
 #[derive(Deserialize, Clone)]
@@ -156,16 +224,12 @@ struct Route {
     foreign: Option<String>,
 }
 
-/// Start a trade route from `origin` to `dest` (both player 0's cities): an
+/// Start a trade route from `origin` (one of player 0's cities) to `dest`: an
 /// idle trader of ours is moved to the origin, or one is put there when the
-/// replay has none (its production ran late). Returns (ok, error, supplied).
-fn start_route(game: &mut Game, r: &Route) -> (bool, Option<String>, bool) {
-    start_route_to(game, r, &BTreeMap::new())
-}
-
-/// As [`start_route`], for a destination that may be foreign: a city-state's
+/// replay has none (its production ran late). The destination may be foreign: a city-state's
 /// city (its seat from `seats`, by roster name) or a major civilization's
-/// (seat 1), placed on `dest` when the board has no city there.
+/// (seat 1), placed on `dest` when the board has no city there. Returns
+/// (ok, error, supplied).
 fn start_route_to(game: &mut Game, r: &Route, seats: &BTreeMap<String, usize>) -> (bool, Option<String>, bool) {
     let dest = match &r.foreign {
         None => city_at(game, r.dest.0, r.dest.1),
@@ -221,7 +285,7 @@ struct Produce {
     at: Option<(i32, i32)>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 struct Improve {
     x: i32,
     y: i32,
@@ -432,6 +496,294 @@ fn snapshot(game: &Game) -> Value {
             .collect::<BTreeMap<String, i64>>(),
         "city_list": cities,
     })
+}
+
+/// Phase 10 per-turn sync: what the driver keeps between turns.
+#[derive(Default)]
+struct Sync {
+    /// City-state roster name -> its seat (seated once, on first sight).
+    cs_seats: BTreeMap<String, usize>,
+    /// Count of each injection kind over the whole replay (reported at the end).
+    injected: BTreeMap<String, i64>,
+    /// Goody huts whose reward is not yet accounted for.
+    hut_credit: i64,
+}
+
+impl Sync {
+    fn count(&mut self, kind: &str) {
+        *self.injected.entry(kind.to_string()).or_default() += 1;
+    }
+}
+
+/// `pid`'s envoys in `seat`, set to `n` (the save's count, not a change).
+fn set_envoys(game: &mut Game, pid: usize, seat: usize, n: i64) {
+    game.players[pid].envoys.retain(|e| e.0 != seat);
+    if n > 0 {
+        game.players[pid].envoys.push((seat, n));
+        game.players[pid].met.insert(seat);
+        game.players[seat].met.insert(pid);
+    }
+}
+
+/// City-states and envoys as the save at the start of the turn has them.
+fn sync_city_states(game: &mut Game, sync: &mut Sync, list: &[SavedCityState], events: &mut Vec<Value>) {
+    for cs in list {
+        let seat = match sync.cs_seats.get(&cs.name) {
+            Some(seat) => *seat,
+            None => match game.load_saved_city_state(&cs.name, 0, 0, 1, 0) {
+                Ok(seat) => {
+                    sync.cs_seats.insert(cs.name.clone(), seat);
+                    sync.count("city_state_seated");
+                    events.push(json!({"sync": "city_state_seated", "name": cs.name}));
+                    seat
+                }
+                Err(why) => {
+                    events.push(json!({"sync": "city_state", "name": cs.name, "error": why}));
+                    continue;
+                }
+            },
+        };
+        let before = game.players[0].envoys.iter().find(|e| e.0 == seat).map_or(0, |e| e.1);
+        set_envoys(game, 0, seat, cs.envoys);
+        set_envoys(game, 1, seat, cs.rival_envoys);
+        if before != cs.envoys {
+            sync.count("envoys_changed");
+            events.push(json!({"sync": "envoys", "name": cs.name, "ours": cs.envoys, "was": before,
+                               "rival": cs.rival_envoys}));
+        }
+    }
+}
+
+/// Governors as the save at the start of turn `t` has them. A governor
+/// seen for the first time, or in another city, is taken as assigned during
+/// turn t - 1 and the engine decides when it is established; the save's
+/// flag is a check (and wins, tagged, when the save says established and the
+/// engine does not).
+fn sync_governors(
+    game: &mut Game,
+    sync: &mut Sync,
+    list: &[SavedGovernor],
+    t: u32,
+    envoys_synced: bool,
+    events: &mut Vec<Value>,
+) {
+    for g in list {
+        let pos = civvis::hex::offset_to_axial(g.city.0, g.city.1);
+        let mut cid = game.cities.iter().find(|(_, c)| c.pos == pos).map(|(id, _)| *id);
+        if cid.is_none() {
+            if let Some(seat) = g.foreign.as_ref().and_then(|n| sync.cs_seats.get(n)).copied() {
+                cid = Some(game.place_city(seat, pos, None));
+                sync.count("city_state_city_placed");
+            }
+        }
+        let Some(cid) = cid else {
+            events.push(json!({"sync": "governor", "governor": g.governor, "city": g.city, "error": "no city there"}));
+            continue;
+        };
+        let current = game.players[0].governor_roster.get(&g.governor).map(|s| (s.city, s.assigned_turn, s.promotions.clone()));
+        let moved = current.as_ref().is_none_or(|c| c.0 != Some(cid));
+        let mut assigned = if moved { t.saturating_sub(1) } else { current.as_ref().unwrap().1 };
+        let saved: std::collections::BTreeSet<String> = g.promotions.iter().cloned().collect();
+        let promoted = current.as_ref().is_none_or(|c| c.2 != saved);
+        if !moved && !promoted && !g.established {
+            continue;
+        }
+        let probe_established = |game: &Game| game.established_governor_city(0, &g.governor) == Some(cid);
+        if let Err(why) = game.load_saved_governor_assigned(0, &g.governor, cid, &g.promotions, assigned) {
+            events.push(json!({"sync": "governor", "governor": g.governor, "error": why}));
+            continue;
+        }
+        if g.established && !probe_established(game) {
+            assigned = 0;
+            let _ = game.load_saved_governor_assigned(0, &g.governor, cid, &g.promotions, assigned);
+            sync.count("governor_established_by_save");
+            events.push(json!({"sync": "governor_established_by_save", "governor": g.governor}));
+        }
+        if moved {
+            sync.count("governor_assigned");
+            events.push(json!({"sync": "governor_assigned", "governor": g.governor, "city": g.city}));
+        }
+        if promoted {
+            sync.count("governor_promoted");
+            events.push(json!({"sync": "governor_promotions", "governor": g.governor, "promotions": g.promotions}));
+        }
+    }
+    // The save's envoy counts already hold an established Amani's Messenger
+    // envoys, which the engine adds again: take them out once (the counts were
+    // reset to the save's this turn, so this never accumulates).
+    if envoys_synced {
+        for g in list.iter().filter(|g| g.governor == "amani" && g.established) {
+            let Some(cid) = game.established_governor_city(0, "amani") else { continue };
+            let minor = game.cities[&cid].owner;
+            if minor == 0 || !game.players[minor].is_minor {
+                continue;
+            }
+            let _ = g;
+            let mut extra = game.rules.governors["amani"].effects.get("city_state_envoys").copied().unwrap_or(0.0) as i64;
+            for entry in game.players[0].envoys.iter_mut().filter(|e| e.0 == minor) {
+                let take = extra.min(entry.1);
+                entry.1 -= take;
+                extra -= take;
+            }
+        }
+    }
+}
+
+/// Purchases of turn `t` (inferred from the saves and logs), applied with
+/// the engine's price; when the engine refuses (short of gold, a plot not
+/// adjacent in the replay), the item is put in place anyway and the engine's
+/// price deducted, tagged. Returns the gold spent.
+fn apply_purchases(game: &mut Game, sync: &mut Sync, list: &[Purchase], events: &mut Vec<Value>) -> f64 {
+    let mut spent = 0.0;
+    for p in list.iter().filter(|p| p.kind != "unit_spend") {
+        let Some(cid) = city_at(game, p.city.0, p.city.1) else {
+            events.push(json!({"purchase": p.kind, "city": p.city, "error": "no city"}));
+            continue;
+        };
+        match p.kind.as_str() {
+            "building" | "free_building" => {
+                let name = p.item.clone().unwrap_or_default();
+                let it = match item(game, &name, p.at) {
+                    Ok(it) => it,
+                    Err(why) => {
+                        events.push(json!({"purchase": p.kind, "item": name, "error": why}));
+                        continue;
+                    }
+                };
+                let has = match &it {
+                    Item::Building { building } => game.cities[&cid].buildings.contains(building),
+                    _ => false,
+                };
+                if has {
+                    events.push(json!({"purchase": p.kind, "item": name, "skipped": "the replay city already has it"}));
+                    continue;
+                }
+                if p.kind == "free_building" {
+                    let ok = game.complete_saved_item(0, cid, &it);
+                    sync.count("free_building");
+                    events.push(json!({"purchase": "free_building", "item": name, "ok": ok}));
+                    continue;
+                }
+                let Item::Building { building } = &it else { continue };
+                let action = Action::BuyBuilding { city: cid, building: *building, currency: "gold".into() };
+                let quote = game.purchase_quote(0, &action).unwrap_or(0.0);
+                let before = game.players[0].gold;
+                match game.apply(0, &action) {
+                    Ok(_) => {
+                        let paid = before - game.players[0].gold;
+                        spent += paid;
+                        sync.count("building_bought");
+                        events.push(json!({"purchase": "building", "item": name, "ok": true, "paid": paid}));
+                    }
+                    Err(e) => {
+                        let ok = game.complete_saved_item(0, cid, &it);
+                        game.players[0].gold -= quote;
+                        spent += quote;
+                        sync.count("building_bought_forced");
+                        events.push(json!({"purchase": "building", "item": name, "forced": ok, "paid": quote,
+                                           "engine_refused": format!("{e:?}"), "gold_after": game.players[0].gold}));
+                    }
+                }
+            }
+            "plot" => {
+                let Some((x, y)) = p.at else { continue };
+                let pos = civvis::hex::offset_to_axial(x, y);
+                let owner = game.map.tiles.get(&pos).and_then(|t| t.owner_city);
+                let city_pos = game.cities[&cid].pos;
+                let price = game.tile_purchase_cost(0, 25.0 * game.wdist(city_pos, pos).clamp(1, 3) as f64);
+                if owner.is_some() {
+                    // The replay's own border already took it (or another of
+                    // our cities owns it): the owner still paid for it.
+                    game.players[0].gold -= price;
+                    spent += price;
+                    sync.count("plot_paid_already_owned");
+                    events.push(json!({"purchase": "plot", "at": [x, y], "paid": price, "note": "already owned in the replay"}));
+                    continue;
+                }
+                let action = Action::BuyPlot { city: cid, pos, cost: 0.0 };
+                let before = game.players[0].gold;
+                match game.apply(0, &action) {
+                    Ok(_) => {
+                        let paid = before - game.players[0].gold;
+                        spent += paid;
+                        sync.count("plot_bought");
+                        events.push(json!({"purchase": "plot", "at": [x, y], "ok": true, "paid": paid}));
+                    }
+                    Err(e) => {
+                        if let Some(tile) = game.map.tiles.get_mut(&pos) {
+                            tile.owner_city = Some(cid);
+                        }
+                        game.cities.get_mut(&cid).unwrap().owned_tiles.push(pos);
+                        game.players[0].gold -= price;
+                        spent += price;
+                        sync.count("plot_bought_forced");
+                        events.push(json!({"purchase": "plot", "at": [x, y], "forced": true, "paid": price,
+                                           "engine_refused": format!("{e:?}")}));
+                    }
+                }
+            }
+            other => events.push(json!({"purchase": other, "error": "unknown kind"})),
+        }
+    }
+    for p in list.iter().filter(|p| p.kind == "unit_spend") {
+        let paid = (p.logged_spend_total - spent).max(0.0);
+        game.players[0].gold -= paid;
+        spent += paid;
+        sync.count("unit_spend");
+        events.push(json!({"purchase": "unit_spend", "paid": paid, "logged_spend_total": p.logged_spend_total}));
+    }
+    spent
+}
+
+/// One logged builder action on (x, y). Returns the action back when the
+/// engine refused it because the plot is not yet ours: the owner's order was
+/// carried out after the turn's border growth (owner game 6, T8: the mine on
+/// (20, 30) stands in the T9 save, whose border took that plot at the end of
+/// T8), so the driver tries it again at the start of the next turn.
+fn do_improve(game: &mut Game, imp: &Improve, events: &mut Vec<Value>) -> Option<Improve> {
+    let builder = game
+        .units
+        .iter()
+        .find(|(_, u)| u.owner == 0 && u.kind.as_str() == "builder")
+        .map(|(id, _)| *id);
+    // The log says the owner's builder worked this plot. When the
+    // replay has none (a builder from a goody hut, or production
+    // running late), one is put there; the event says so.
+    let (unit, supplied) = match builder {
+        Some(unit) => (unit, false),
+        None => (place_unit(game, "builder", 0, imp.x, imp.y), true),
+    };
+    teleport_unit(game, unit, imp.x, imp.y);
+    // REMOVE_FEATURE is the chop or clear the plot's feature takes.
+    let what = match short(&imp.improvement, "IMPROVEMENT_").as_str() {
+        "remove_feature" => {
+            let pos = civvis::hex::offset_to_axial(imp.x, imp.y);
+            match game.map.tiles.get(&pos).and_then(|t| t.feature.as_deref()) {
+                Some("forest") => "chop_woods".to_string(),
+                Some("jungle") => "chop_rainforest".to_string(),
+                Some("marsh") => "clear_marsh".to_string(),
+                other => format!("remove_feature:{}", other.unwrap_or("none")),
+            }
+        }
+        other => other.to_string(),
+    };
+    let known = matches!(what.as_str(), "chop_woods" | "chop_rainforest" | "clear_marsh" | "harvest_resource")
+        || game.rules.improvements.contains_key(what.as_str());
+    if !known {
+        events.push(json!({"improve": [imp.x, imp.y], "what": what, "error": "not an improvement or operation"}));
+        return None;
+    }
+    let r = game.apply(0, &Action::Improve { unit, improvement: Name::new(&what) });
+    let pos = civvis::hex::offset_to_axial(imp.x, imp.y);
+    let ours = game.map.tiles.get(&pos).and_then(|t| t.owner_city).is_some_and(|c| game.cities.get(&c).is_some_and(|c| c.owner == 0));
+    let deferred = r.is_err() && !ours;
+    events.push(json!({"improve": [imp.x, imp.y], "what": what, "ok": r.is_ok(),
+                       "builder_supplied_by_log": supplied, "deferred_to_next_turn": deferred,
+                       "err": r.err().map(|e| format!("{e:?}"))}));
+    if deferred {
+        return Some(imp.clone());
+    }
+    None
 }
 
 fn main() {
@@ -648,6 +1000,10 @@ fn main() {
     let mut want_civic: Option<String> = None;
     let worked_dir = arg(&args, "--worked");
     let mut forced_total = (0usize, 0usize);
+    let mut sync = Sync::default();
+    let mut pending_improve: Vec<Improve> = vec![];
+    let force_age = args.iter().any(|a| a == "--force-age");
+    let defer_improvements = args.iter().any(|a| a == "--defer-improvements");
     while game.turn <= turns {
         let t = game.turn;
         let ts = script.turns.get(&t).unwrap_or(&empty);
@@ -662,9 +1018,13 @@ fn main() {
                     if let Some(cid) = city_at(&game, d.x, d.y) {
                         let aligned = align_owned_plots(&mut game, cid, &decoded, d);
                         let ok = force_worked_plots(&mut game, cid, d);
+                        // Phase 10: a population mismatch no longer hands the
+                        // whole city to the governor: the plots it can work
+                        // are locked and the governor places the rest.
+                        let locked = lock_decoded_plots(&mut game, cid, d, ok);
                         forced_total.1 += 1;
                         forced_total.0 += usize::from(ok);
-                        forced.push(json!({"city": [d.x, d.y], "applied": ok, "borders_aligned": aligned,
+                        forced.push(json!({"city": [d.x, d.y], "applied": ok, "locked_partial": locked, "borders_aligned": aligned,
                                            "decoded": d.citizen_plots().len(), "pop": game.cities[&cid].pop}));
                     }
                 }
@@ -672,6 +1032,55 @@ fn main() {
         }
         if !forced.is_empty() {
             events.push(json!({"worked": forced}));
+        }
+        // Builder orders refused last turn because the plot was not yet ours.
+        for imp in std::mem::take(&mut pending_improve) {
+            let _ = do_improve(&mut game, &imp, &mut events);
+            sync.count("improvement_deferred");
+        }
+        // Phase 10 sync: the human's decisions from the save at this turn's start.
+        let envoys_synced = match &ts.city_states {
+            Some(list) => {
+                sync_city_states(&mut game, &mut sync, list, &mut events);
+                true
+            }
+            None => false,
+        };
+        if let Some(list) = &ts.governors {
+            sync_governors(&mut game, &mut sync, list, t, envoys_synced, &mut events);
+        }
+        if let Some(n) = ts.great_person_trade_capacity {
+            let slot = game.players[0].counters.entry("great_person_trade_capacity".into()).or_default();
+            if *slot != n {
+                *slot = n;
+                sync.count("great_person_trade_capacity");
+                events.push(json!({"sync": "great_person_trade_capacity", "value": n}));
+            }
+        }
+        if let Some(list) = &ts.dedications {
+            for d in list {
+                if game.players[0].dedications.contains(d.as_str()) {
+                    continue;
+                }
+                let r = game.apply(0, &Action::ChooseDedication { dedication: Name::new(d) });
+                if r.is_err() {
+                    game.players[0].dedications.insert(d.clone());
+                    sync.count("dedication_forced");
+                } else {
+                    sync.count("dedication_chosen");
+                }
+                events.push(json!({"sync": "dedication", "dedication": d, "engine_ok": r.is_ok(),
+                                   "err": r.err().map(|e| format!("{e:?}")), "age": game.players[0].age}));
+            }
+        }
+        if force_age {
+            if let Some(age) = &ts.age {
+                if game.players[0].age != *age {
+                    game.players[0].age = age.clone();
+                    sync.count("age_forced");
+                    events.push(json!({"sync": "age_forced", "age": age}));
+                }
+            }
         }
         // Government and cards scheduled for this turn are in force from its
         // start: a change made during turn c is already in the logged
@@ -756,9 +1165,51 @@ fn main() {
         // A switch away from a node under way keeps that node's progress
         // (Civ 6 banks every node; the engine does so only for mirrored
         // games), so the driver banks it here and restores it on return.
+        // A node the real game finishes this turn that the replay cannot, with
+        // a goody hut's unexplained reward in hand: the hut's boost (inferred).
+        sync.hut_credit += ts.goody_huts_unexplained;
+        if sync.hut_credit > 0 {
+            let (sci, cul) = game.player_turn_science_and_culture(0);
+            for node in &ts.completes {
+                let (name, tech) = match node.strip_prefix("TECH_") {
+                    Some(_) => (short(node, "TECH_"), true),
+                    None => (short(node, "CIVIC_"), false),
+                };
+                let p = &game.players[0];
+                let current = if tech { p.research.as_deref() } else { p.civic.as_deref() };
+                if current != Some(name.as_str()) || sync.hut_credit == 0 {
+                    continue;
+                }
+                let (progress, cost, y) = if tech {
+                    (p.research_progress, game.tech_cost(&name), sci)
+                } else {
+                    (p.civic_progress, game.civic_cost(&name), cul)
+                };
+                if progress + y + 1e-9 < cost && game.grant_logged_boost(0, &name, tech) {
+                    sync.hut_credit -= 1;
+                    sync.count("boost_inferred_goody_hut");
+                    events.push(json!({"sync": "boost_inferred_goody_hut", "node": name}));
+                }
+            }
+        }
+        // A node this turn's yield finishes is not switched away from: the
+        // owner's next pick, logged during the turn the node completes, lands
+        // when it has (owner game 6: Early Empire is in the T17 save, while
+        // Craftsmanship was picked on T16).
+        let (sci_now, cul_now) = game.player_turn_science_and_culture(0);
+        let finishing = |game: &Game, tech: bool| {
+            let p = &game.players[0];
+            match (tech, p.research.as_deref(), p.civic.as_deref()) {
+                (true, Some(node), _) => p.research_progress + sci_now >= game.tech_cost(node) - 1e-9,
+                (false, _, Some(node)) => p.civic_progress + cul_now >= game.civic_cost(node) - 1e-9,
+                _ => false,
+            }
+        };
         if let Some(tech) = want_tech.clone() {
             if game.players[0].techs.contains(&Name::new(&tech)) {
                 want_tech = None;
+            } else if finishing(&game, true) && game.players[0].research.as_deref() != Some(tech.as_str()) {
+                events.push(json!({"research": tech, "pending": "current node finishes this turn"}));
             } else if game.players[0].research.as_deref() != Some(tech.as_str()) {
                 let (ok, err, banked) = switch_node(&mut game, &mut tech_bank, &tech, true);
                 events.push(json!({"research": tech, "ok": ok, "err": err, "banked": banked}));
@@ -767,6 +1218,8 @@ fn main() {
         if let Some(civic) = want_civic.clone() {
             if game.players[0].civics.contains(&Name::new(&civic)) {
                 want_civic = None;
+            } else if finishing(&game, false) && game.players[0].civic.as_deref() != Some(civic.as_str()) {
+                events.push(json!({"civic": civic, "pending": "current node finishes this turn"}));
             } else if game.players[0].civic.as_deref() != Some(civic.as_str()) {
                 let (ok, err, banked) = switch_node(&mut game, &mut civic_bank, &civic, false);
                 events.push(json!({"civic": civic, "ok": ok, "err": err, "banked": banked}));
@@ -785,47 +1238,24 @@ fn main() {
             }
         }
         for route in &ts.trade {
-            let (ok, err, supplied) = start_route(&mut game, route);
+            let (ok, err, supplied) = start_route_to(&mut game, route, &sync.cs_seats);
             events.push(json!({"trade": [route.origin, route.dest], "ok": ok, "err": err,
                                "trader_supplied_by_log": supplied}));
         }
         for imp in &ts.improve {
-            let builder = game
-                .units
-                .iter()
-                .find(|(_, u)| u.owner == 0 && u.kind.as_str() == "builder")
-                .map(|(id, _)| *id);
-            // The log says the owner's builder worked this plot. When the
-            // replay has none (a builder from a goody hut, or production
-            // running late), one is put there; the event says so.
-            let (unit, supplied) = match builder {
-                Some(unit) => (unit, false),
-                None => (place_unit(&mut game, "builder", 0, imp.x, imp.y), true),
-            };
-            teleport_unit(&mut game, unit, imp.x, imp.y);
-            // REMOVE_FEATURE is the chop or clear the plot's feature takes.
-            let what = match short(&imp.improvement, "IMPROVEMENT_").as_str() {
-                "remove_feature" => {
-                    let pos = civvis::hex::offset_to_axial(imp.x, imp.y);
-                    match game.map.tiles.get(&pos).and_then(|t| t.feature.as_deref()) {
-                        Some("forest") => "chop_woods".to_string(),
-                        Some("jungle") => "chop_rainforest".to_string(),
-                        Some("marsh") => "clear_marsh".to_string(),
-                        other => format!("remove_feature:{}", other.unwrap_or("none")),
-                    }
-                }
-                other => other.to_string(),
-            };
-            let known = matches!(what.as_str(), "chop_woods" | "chop_rainforest" | "clear_marsh" | "harvest_resource")
-                || game.rules.improvements.contains_key(what.as_str());
-            if !known {
-                events.push(json!({"improve": [imp.x, imp.y], "what": what, "error": "not an improvement or operation"}));
+            // --defer-improvements: an improvement (not a chop, harvest or
+            // clearing) is put down at the start of the next turn, after
+            // this turn's production (owner game 6, T6: the mine on (19, 29)
+            // is missing from T6's 8 production and present in T7's 10).
+            let instant = matches!(short(&imp.improvement, "IMPROVEMENT_").as_str(), "remove_feature" | "harvest_resource");
+            if defer_improvements && !instant {
+                pending_improve.push(imp.clone());
+                events.push(json!({"improve": [imp.x, imp.y], "deferred": "start of next turn"}));
                 continue;
             }
-            let r = game.apply(0, &Action::Improve { unit, improvement: Name::new(&what) });
-            events.push(json!({"improve": [imp.x, imp.y], "what": what, "ok": r.is_ok(),
-                               "builder_supplied_by_log": supplied,
-                               "err": r.err().map(|e| format!("{e:?}"))}));
+            if let Some(retry) = do_improve(&mut game, imp, &mut events) {
+                pending_improve.push(retry);
+            }
         }
         for p in &ts.produce {
             let Some(cid) = city_at(&game, p.city.0, p.city.1) else {
@@ -843,6 +1273,25 @@ fn main() {
                 }
                 Err(why) => events.push(json!({"produce": p.item, "city": p.city, "error": why})),
             }
+        }
+        for b in &ts.boosts {
+            let (name, techs) = match b.strip_prefix("TECH_") {
+                Some(_) => (short(b, "TECH_"), true),
+                None => (short(b, "CIVIC_"), false),
+            };
+            let paid = game.grant_logged_boost(0, &name, techs);
+            sync.count(if paid { "boost_from_log" } else { "boost_already_paid" });
+            events.push(json!({"sync": "boost", "node": name, "paid": paid}));
+        }
+        if ts.lump_gold != 0.0 || ts.lump_faith != 0.0 {
+            game.players[0].gold += ts.lump_gold;
+            game.players[0].faith += ts.lump_faith;
+            sync.count("lump");
+            events.push(json!({"sync": "lump", "gold": ts.lump_gold, "faith": ts.lump_faith}));
+        }
+        if !ts.purchases.is_empty() {
+            let spent = apply_purchases(&mut game, &mut sync, &ts.purchases, &mut events);
+            events.push(json!({"purchases_spent": spent, "gold_after": game.players[0].gold}));
         }
         // What each city produces this turn (after the choices above).
         let before: BTreeMap<u32, (f64, Option<String>, f64)> = game
@@ -869,4 +1318,5 @@ fn main() {
     if worked_dir.is_some() {
         eprintln!("decoded worked plots applied on {}/{} city-turns", forced_total.0, forced_total.1);
     }
+    eprintln!("injected: {}", json!(sync.injected));
 }

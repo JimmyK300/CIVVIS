@@ -108,6 +108,43 @@ pub fn force_worked_plots(game: &mut Game, cid: u32, city: &DecodedCity) -> bool
     }
 }
 
+/// When the decoded plots cannot be applied whole (the replay city's
+/// population differs from the save's, or a plot is not the city's in the
+/// replay), lock the decoded plots the city can work, the save's locked
+/// plots first, up to its population; the citizen governor places the rest.
+/// With `full` true (the whole assignment applied) the locks are cleared.
+/// Returns how many plots were locked.
+pub fn lock_decoded_plots(game: &mut Game, cid: u32, city: &DecodedCity, full: bool) -> usize {
+    let Some(c) = game.cities.get(&cid) else { return 0 };
+    let owner = c.owner;
+    let pop = c.pop.max(0) as usize;
+    if full {
+        game.players[owner].citizen_locks.remove(&cid);
+        return 0;
+    }
+    let mut order: Vec<Pos> = Vec::new();
+    for &(x, y) in city.locked.iter().chain(city.worked.iter()) {
+        if (x, y) == (city.x, city.y) {
+            continue;
+        }
+        let pos = crate::hex::offset_to_axial(x, y);
+        let workable = game.map.tiles.get(&pos).is_some_and(|t| {
+            t.owner_city == Some(cid) && t.district.is_none() && t.wonder.is_none()
+        });
+        if workable && !order.contains(&pos) {
+            order.push(pos);
+        }
+    }
+    order.truncate(pop);
+    let n = order.len();
+    if n == 0 {
+        game.players[owner].citizen_locks.remove(&cid);
+    } else {
+        game.players[owner].citizen_locks.insert(cid, order.into_iter().collect());
+    }
+    n
+}
+
 /// When city `cid` owns as many plots as the save says its decoded city
 /// owns but not the same ones (the border grew onto a different plot), give
 /// it the save's plots: the choice of plot is aligned, the count (the border

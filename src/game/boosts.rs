@@ -222,6 +222,33 @@ impl Game {
         }
     }
 
+    /// Pay the Eureka (`techs`) or Inspiration for `name` that a real game's
+    /// log shows `pid` earning (Game_Boosts.csv), when this game has not paid
+    /// it already and the node is not known: for open-loop replays, whose
+    /// passive world cannot trigger meetings, exploration or kills. Returns
+    /// whether it was paid.
+    pub fn grant_logged_boost(&mut self, pid: usize, name: &str, techs: bool) -> bool {
+        let key = Name::new(name);
+        let tree_has = if techs { self.rules.techs.contains_key(name) } else { self.rules.civics.contains_key(name) };
+        let p = &self.players[pid];
+        let done = if techs {
+            p.techs.contains(&key) || p.boosted_techs.contains(&key)
+        } else {
+            p.civics.contains(&key) || p.boosted_civics.contains(&key)
+        };
+        if !tree_has || done {
+            return false;
+        }
+        if techs {
+            self.players[pid].boosted_techs.insert(key);
+        } else {
+            self.players[pid].boosted_civics.insert(key);
+        }
+        self.pay_node_boost(pid, name, techs);
+        self.dedication_trigger(pid, if techs { "eureka" } else { "inspiration" }, 1);
+        true
+    }
+
     pub(super) fn check_boosts(&mut self, pid: usize) {
         if self.players[pid].is_minor {
             return;

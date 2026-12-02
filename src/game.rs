@@ -13432,6 +13432,23 @@ impl Game {
         promotions: &[String],
         established: bool,
     ) -> Result<Vec<String>, String> {
+        let assigned_turn = if established { 0 } else { self.turn + 10_000 };
+        self.load_saved_governor_assigned(pid, governor, cid, promotions, assigned_turn)
+    }
+
+    /// As [`Self::load_saved_governor`], with the turn the governor was
+    /// assigned to `cid`, so the engine's own establishment rule decides
+    /// when it starts working (an open-loop replay that follows a real game
+    /// assigns it on the turn the save first shows it). Returns the
+    /// promotions this ruleset does not know.
+    pub fn load_saved_governor_assigned(
+        &mut self,
+        pid: usize,
+        governor: &str,
+        cid: u32,
+        promotions: &[String],
+        assigned_turn: u32,
+    ) -> Result<Vec<String>, String> {
         let Some(spec) = self.rules.governors.get(governor) else {
             return Err(format!("governor {governor} not in rules"));
         };
@@ -13445,7 +13462,7 @@ impl Game {
             .collect();
         let state = GovernorState {
             city: Some(cid),
-            assigned_turn: if established { 0 } else { self.turn + 10_000 },
+            assigned_turn,
             disabled_until: 0,
             promotions: promotions.iter().cloned().collect(),
         };
