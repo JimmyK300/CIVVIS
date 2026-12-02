@@ -13903,25 +13903,26 @@ impl Game {
         )
     }
 
-    /// Era minimum and maximum turn bounds for `speed`.
+    /// Era minimum and maximum turn bounds for `speed`: `ERA_MINIMUM_TURNS`
+    /// (40) and `ERA_MAXIMUM_TURNS` (60) times the speed's cost multiplier
+    /// (`GameSpeeds.CostMultiplier`: 50 / 67 / 100 / 150 / 300), truncated.
     ///
-    /// At `GameSpeed::Online` both `ERA_MINIMUM_TURNS` (40) and
-    /// `ERA_MAXIMUM_TURNS` (60) scale at the 50% Online factor (20 and 30
-    /// turns). This 50% Online scaling is inferred from one real Online game's
-    /// world-era dates (turns 31, 51, 71: 1 + 30 then +20, +20) and confirmed
-    /// by the owner (2026-12-02). All other speeds remain on
-    /// `GameSpeed::scale_turns`.
+    /// The 40 / 60 are shipped (`Eras_XP1`, every era, also in a BBG-loaded
+    /// cache); how they scale with speed is not in the gameplay database (the
+    /// engine applies it), so the scaling is fitted, not read:
+    /// - Online 20 / 30: the owner's real Online game changed world era on
+    ///   turns 31, 51 and 71 (1 + 30, then + 20, + 20), 2026-12-02.
+    /// - Quick 26 / 40: a 2018 developer-livestream observation of 26-40.
+    ///
+    /// `GameSpeed_Durations` (`scale_turns`, used before) gives Online 27 / 40
+    /// and Quick 35 / 50 and fits neither. Epic 60 / 90 and Marathon 120 / 180
+    /// follow the same rule but are unobserved (inferred).
     pub(crate) fn era_turn_bounds(speed: GameSpeed) -> (u32, u32) {
-        match speed {
-            GameSpeed::Online => (
-                (ERA_MINIMUM_TURNS * 50) / 100,
-                (ERA_MAXIMUM_TURNS * 50) / 100,
-            ),
-            _ => (
-                speed.scale_turns(ERA_MINIMUM_TURNS),
-                speed.scale_turns(ERA_MAXIMUM_TURNS),
-            ),
-        }
+        let percent = speed.cost_percent();
+        (
+            ERA_MINIMUM_TURNS * percent / 100,
+            ERA_MAXIMUM_TURNS * percent / 100,
+        )
     }
 
     fn process_eras(&mut self) {

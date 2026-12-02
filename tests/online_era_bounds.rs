@@ -13,7 +13,7 @@ fn advance_to_turn(game: &mut Game, target_turn: u32) {
 }
 
 #[test]
-fn online_speed_era_bounds_are_20_and_30_while_other_speeds_stay_unchanged() {
+fn era_bounds_scale_40_and_60_by_the_speed_cost_multiplier() {
     // NEXT_ERA_COUNTDOWN_TURNS (10) remains on GameSpeed::scale_turns -> 8 on Online.
     assert_eq!(GameSpeed::Online.scale_turns(10), 8);
 
@@ -56,12 +56,15 @@ fn online_speed_era_bounds_are_20_and_30_while_other_speeds_stay_unchanged() {
     assert_eq!(max_game.world_era, 3);
     assert_eq!(max_game.world_era_since, 71);
 
-    // All other speeds stay unchanged on GameSpeed::scale_turns(40) / (60).
+    // Every speed scales 40 / 60 by its cost multiplier, as Online does.
     for (speed, min_turns, max_turns) in [
-        (GameSpeed::Quick, 35, 50),
+        // 40 / 60 x GameSpeeds.CostMultiplier (67, 100, 150, 300), truncated.
+        // Quick 26-40 matches a 2018 livestream observation; Epic and
+        // Marathon are inferred from the same rule.
+        (GameSpeed::Quick, 26, 40),
         (GameSpeed::Standard, 40, 60),
-        (GameSpeed::Epic, 50, 80),
-        (GameSpeed::Marathon, 80, 120),
+        (GameSpeed::Epic, 60, 90),
+        (GameSpeed::Marathon, 120, 180),
     ] {
         let mut g_min = Game::new_full(2, 30, 18, 515, 300, 0, false);
         g_min.game_speed = speed;
