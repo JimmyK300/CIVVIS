@@ -841,11 +841,12 @@ fn great_person_eras_offer_prices_and_patronage_follow_stock_rules() {
         assert_eq!((person.era, person.cost), (era, cost));
     }
 
-    // Classical non-art people are one era ahead of an Ancient world.
-    assert_eq!(game.gp_cost(0, "scientist"), 78.0);
-    // Imhotep is two eras ahead: floor(120 * 1.6^2) = 307.
-    assert_eq!(game.gp_cost(0, "engineer"), 307.0);
-    // Art people and Prophets never receive the ahead-of-era multiplier.
+    // People on the timeline at game start carry no ahead-of-era surcharge
+    // (a real Online game's turn-1 offers: Medieval engineer 60, Renaissance
+    // artist 120, Industrial musician 210, i.e. base). See
+    // `great_person_market_cost` and tests/great_person_costs.rs.
+    assert_eq!(game.gp_cost(0, "scientist"), 60.0);
+    assert_eq!(game.gp_cost(0, "engineer"), 120.0);
     assert_eq!(game.gp_cost(0, "writer"), 60.0);
     assert_eq!(game.gp_cost(0, "artist"), 240.0);
     assert_eq!(game.gp_cost(0, "musician"), 420.0);
@@ -884,17 +885,17 @@ fn great_person_eras_offer_prices_and_patronage_follow_stock_rules() {
     let (mut patronage, _, _) = scientist_game(95_008);
     assert_eq!(
         patronage.great_person_patronage_price(0, "scientist", "gold"),
-        Some(1_370.0)
+        Some(1_100.0)
     );
     assert_eq!(
         patronage.great_person_patronage_price(0, "scientist", "faith"),
-        Some(930.0)
+        Some(750.0)
     );
-    patronage.players[0].gold = 1_369.0;
+    patronage.players[0].gold = 1_099.0;
     assert!(patronage
         .claim_great_person(0, "scientist", Some("gold"))
         .is_err());
-    patronage.players[0].gold = 1_370.0;
+    patronage.players[0].gold = 1_100.0;
     patronage
         .claim_great_person(0, "scientist", Some("gold"))
         .unwrap();
