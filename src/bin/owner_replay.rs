@@ -59,12 +59,45 @@ struct Script {
     /// Pantheon belief already founded (for --state).
     #[serde(default)]
     pantheon: Option<String>,
+    /// The save's turn (for --state): governors' establishment is judged
+    /// against it.
+    #[serde(default)]
+    turn: Option<u32>,
+    /// Governors of ours as the save has them (for --state).
+    #[serde(default)]
+    governors: Vec<SavedGovernor>,
+    /// City-states and the envoys in them (for --state).
+    #[serde(default)]
+    city_states: Vec<SavedCityState>,
     /// What each city produces this turn (for --state): its per-item
     /// production multiplier is printed (policy cards like Colonization).
     #[serde(default)]
     producing: Vec<Produce>,
     #[serde(default)]
     turns: BTreeMap<u32, TurnScript>,
+}
+
+#[derive(Deserialize)]
+struct SavedCityState {
+    /// CIVVIS roster name (`Singapore`).
+    name: String,
+    /// Ours.
+    envoys: i64,
+    /// The most any rival has; seat 1 holds them.
+    #[serde(default)]
+    rival_envoys: i64,
+}
+
+#[derive(Deserialize)]
+struct SavedGovernor {
+    /// CIVVIS name (`magnus`).
+    governor: String,
+    /// The plot of the city it is assigned to.
+    city: (i32, i32),
+    #[serde(default)]
+    promotions: Vec<String>,
+    #[serde(default)]
+    established: bool,
 }
 
 #[derive(Deserialize)]
@@ -154,53 +187,47 @@ fn short(name: &str, prefix: &str) -> String {
     name.strip_prefix(prefix).unwrap_or(name).to_ascii_lowercase()
 }
 
-/// The Civ 6 queue item as a CIVVIS production item, or why not.
+/// The Civ 6 queue item as a CIVVIS production item, or why not. Names go
+/// through the mirror's Civ 6 vocabulary (`civvis::mirror::civvis_node_name`):
+/// tier-named Government Plaza buildings (`BUILDING_GOV_TALL` is the Audience
+/// Chamber), `DISTRICT_THEATER` (Theater Square), unique units filed under
+/// their civilization (`UNIT_ROMAN_LEGION`), `BUILDING_CASTLE`, the museums
+/// and the district projects (`PROJECT_ENHANCE_DISTRICT_CAMPUS`).
 fn item(game: &Game, name: &str, at: Option<(i32, i32)>) -> Result<Item, String> {
+    use civvis::mirror::{civvis_node_name, civvis_project_name};
     let rules = &game.rules;
-    if let Some(rest) = name.strip_prefix("UNIT_") {
-        let unit = rest.to_ascii_lowercase();
-        return rules
-            .units
-            .contains_key(unit.as_str())
-            .then(|| Item::Unit { unit: Name::new(&unit) })
-            .ok_or(format!("unit {unit} not in rules"));
+    if name.starts_with("UNIT_") {
+        return civvis_node_name(&rules.units, name, "UNIT_")
+            .map(|unit| Item::Unit { unit: Name::new(&unit) })
+            .ok_or(format!("unit {name} not in rules"));
     }
-    if let Some(rest) = name.strip_prefix("DISTRICT_") {
-        let mut district = rest.to_ascii_lowercase();
-        if district == "government" {
-            district = "government_plaza".into();
-        }
-        if !rules.districts.contains_key(district.as_str()) {
-            return Err(format!("district {district} not in rules"));
-        }
+    if name.starts_with("DISTRICT_") {
+        let district = civvis_node_name(&rules.districts, name, "DISTRICT_")
+            .ok_or(format!("district {name} not in rules"))?;
         let (x, y) = at.ok_or(format!("district {district} has no decoded plot"))?;
         return Ok(Item::District {
             district: Name::new(&district),
             pos: civvis::hex::offset_to_axial(x, y),
         });
     }
-    if let Some(rest) = name.strip_prefix("BUILDING_") {
-        let building = rest.to_ascii_lowercase();
-        if rules.wonders.contains_key(building.as_str()) {
-            let (x, y) = at.ok_or(format!("wonder {building} has no decoded plot"))?;
-            return Ok(Item::Wonder {
-                wonder: Name::new(&building),
-                pos: civvis::hex::offset_to_axial(x, y),
-            });
+    if name.starts_with("BUILDING_") {
+        // Buildings first, as the mirror does: `BUILDING_TEMPLE` must not
+        // reach the Temple of Artemis through the unique-prefix rule.
+        if let Some(building) = civvis_node_name(&rules.buildings, name, "BUILDING_") {
+            return Ok(Item::Building { building: Name::new(&building) });
         }
-        return rules
-            .buildings
-            .contains_key(building.as_str())
-            .then(|| Item::Building { building: Name::new(&building) })
-            .ok_or(format!("building {building} not in rules"));
+        let wonder = civvis_node_name(&rules.wonders, name, "BUILDING_")
+            .ok_or(format!("building {name} not in rules"))?;
+        let (x, y) = at.ok_or(format!("wonder {wonder} has no decoded plot"))?;
+        return Ok(Item::Wonder {
+            wonder: Name::new(&wonder),
+            pos: civvis::hex::offset_to_axial(x, y),
+        });
     }
-    if let Some(rest) = name.strip_prefix("PROJECT_") {
-        let project = rest.to_ascii_lowercase();
-        return rules
-            .projects
-            .contains_key(project.as_str())
-            .then(|| Item::Project { project: Name::new(&project) })
-            .ok_or(format!("project {project} not in rules"));
+    if name.starts_with("PROJECT_") {
+        return civvis_project_name(rules, name)
+            .map(|project| Item::Project { project: Name::new(&project) })
+            .ok_or(format!("project {name} not in rules"));
     }
     Err(format!("unhandled item {name}"))
 }
@@ -237,6 +264,37 @@ fn cheapest(game: &Game, tech: bool) -> Option<Name> {
         }
     }
     None
+}
+
+/// Start researching `node` (a tech, or a civic when `tech` is false). When
+/// the engine refuses because another node is under way, that node's
+/// progress goes into `bank`, the slot is emptied and `node` is started with
+/// whatever `bank` held for it. Returns (ok, error, whether it banked).
+fn switch_node(game: &mut Game, bank: &mut BTreeMap<String, f64>, node: &str, tech: bool) -> (bool, Option<String>, bool) {
+    let action = if tech { Action::Research { tech: Name::new(node) } } else { Action::Civic { civic: Name::new(node) } };
+    let first = game.apply(0, &action);
+    if first.is_ok() {
+        let p = &mut game.players[0];
+        let restored = bank.remove(node).unwrap_or(0.0);
+        if tech { p.research_progress = p.research_progress.max(restored) } else { p.civic_progress = p.civic_progress.max(restored) }
+        return (true, None, false);
+    }
+    let p = &game.players[0];
+    let (current, progress) = if tech { (p.research.clone(), p.research_progress) } else { (p.civic.clone(), p.civic_progress) };
+    let Some(current) = current else {
+        return (false, first.err().map(|e| format!("{e:?}")), false);
+    };
+    let mut probe = game.clone();
+    if tech { probe.players[0].research = None; probe.players[0].research_progress = 0.0 } else { probe.players[0].civic = None; probe.players[0].civic_progress = 0.0 }
+    if let Err(e) = probe.apply(0, &action) {
+        return (false, Some(format!("{e:?}")), false);
+    }
+    bank.insert(current, progress);
+    *game = probe;
+    let restored = bank.remove(node).unwrap_or(0.0);
+    let p = &mut game.players[0];
+    if tech { p.research_progress = p.research_progress.max(restored) } else { p.civic_progress = p.civic_progress.max(restored) }
+    (true, None, true)
 }
 
 /// Every seat ends its turn once; true when the game rolled to `turn + 1`.
@@ -374,7 +432,7 @@ fn main() {
             };
             match item(&game, &p.item, p.at) {
                 Ok(it) => {
-                    let ok = game.complete_item_now(0, cid, &it);
+                    let ok = game.complete_saved_item(0, cid, &it);
                     loaded.push(json!({"item": p.item, "city": p.city, "ok": ok}));
                 }
                 Err(why) => loaded.push(json!({"item": p.item, "city": p.city, "error": why})),
@@ -397,6 +455,35 @@ fn main() {
         for policy in &script.policies {
             let r = game.apply(0, &Action::SlotPolicy { policy: Name::new(&short(policy, "POLICY_")) });
             loaded.push(json!({"policy": policy, "ok": r.is_ok(), "err": r.err().map(|e| format!("{e:?}"))}));
+        }
+        if let Some(turn) = script.turn {
+            game.turn = turn;
+        }
+        for cs in &script.city_states {
+            match game.load_saved_city_state(&cs.name, 0, cs.envoys, 1, cs.rival_envoys) {
+                Ok(seat) => loaded.push(json!({"city_state": cs.name, "ok": true, "envoys": cs.envoys,
+                    "rival_envoys": cs.rival_envoys, "suzerain": game.suzerain_of(seat)})),
+                Err(why) => loaded.push(json!({"city_state": cs.name, "error": why})),
+            }
+        }
+        for g in &script.governors {
+            let Some(cid) = city_at(&game, g.city.0, g.city.1) else {
+                loaded.push(json!({"governor": g.governor, "city": g.city, "error": "no city of ours there"}));
+                continue;
+            };
+            match game.load_saved_governor(0, &g.governor, cid, &g.promotions, g.established) {
+                Ok(unknown) => loaded.push(json!({"governor": g.governor, "city": g.city, "ok": true,
+                    "established": g.established, "promotions_not_in_rules": unknown})),
+                Err(why) => loaded.push(json!({"governor": g.governor, "city": g.city, "error": why})),
+            }
+        }
+        // What each city is producing this turn goes in its queue: some
+        // yields only apply to the item under way (Industrial and
+        // Militaristic city-state envoys).
+        for p in &script.producing {
+            if let (Some(cid), Ok(it)) = (city_at(&game, p.city.0, p.city.1), item(&game, &p.item, p.at)) {
+                game.cities.get_mut(&cid).unwrap().queue = vec![it];
+            }
         }
         // Items and policies change nothing about which plots are worked:
         // re-apply the decoded assignment (a completed district may sit on a
@@ -448,6 +535,8 @@ fn main() {
     }
     let empty = TurnScript::default();
     let mut want_tech: Option<String> = None;
+    let mut tech_bank: BTreeMap<String, f64> = BTreeMap::new();
+    let mut civic_bank: BTreeMap<String, f64> = BTreeMap::new();
     let mut want_civic: Option<String> = None;
     let worked_dir = arg(&args, "--worked");
     let mut forced_total = (0usize, 0usize);
@@ -556,20 +645,23 @@ fn main() {
         if let Some(civic) = &ts.civic {
             want_civic = Some(short(civic, "CIVIC_"));
         }
+        // A switch away from a node under way keeps that node's progress
+        // (Civ 6 banks every node; the engine does so only for mirrored
+        // games), so the driver banks it here and restores it on return.
         if let Some(tech) = want_tech.clone() {
             if game.players[0].techs.contains(&Name::new(&tech)) {
                 want_tech = None;
             } else if game.players[0].research.as_deref() != Some(tech.as_str()) {
-                let r = game.apply(0, &Action::Research { tech: Name::new(&tech) });
-                events.push(json!({"research": tech, "ok": r.is_ok(), "err": r.err().map(|e| format!("{e:?}"))}));
+                let (ok, err, banked) = switch_node(&mut game, &mut tech_bank, &tech, true);
+                events.push(json!({"research": tech, "ok": ok, "err": err, "banked": banked}));
             }
         }
         if let Some(civic) = want_civic.clone() {
             if game.players[0].civics.contains(&Name::new(&civic)) {
                 want_civic = None;
             } else if game.players[0].civic.as_deref() != Some(civic.as_str()) {
-                let r = game.apply(0, &Action::Civic { civic: Name::new(&civic) });
-                events.push(json!({"civic": civic, "ok": r.is_ok(), "err": r.err().map(|e| format!("{e:?}"))}));
+                let (ok, err, banked) = switch_node(&mut game, &mut civic_bank, &civic, false);
+                events.push(json!({"civic": civic, "ok": ok, "err": err, "banked": banked}));
             }
         }
         if game.players[0].research.is_none() {
@@ -595,16 +687,36 @@ fn main() {
                 .iter()
                 .find(|(_, u)| u.owner == 0 && u.kind.as_str() == "builder")
                 .map(|(id, _)| *id);
-            let Some(unit) = builder else {
-                events.push(json!({"improve": [imp.x, imp.y], "error": "no builder"}));
-                continue;
+            // The log says the owner's builder worked this plot. When the
+            // replay has none (a builder from a goody hut, or production
+            // running late), one is put there; the event says so.
+            let (unit, supplied) = match builder {
+                Some(unit) => (unit, false),
+                None => (place_unit(&mut game, "builder", 0, imp.x, imp.y), true),
             };
             teleport_unit(&mut game, unit, imp.x, imp.y);
-            let r = game.apply(
-                0,
-                &Action::Improve { unit, improvement: Name::new(&short(&imp.improvement, "IMPROVEMENT_")) },
-            );
-            events.push(json!({"improve": [imp.x, imp.y], "what": imp.improvement, "ok": r.is_ok(),
+            // REMOVE_FEATURE is the chop or clear the plot's feature takes.
+            let what = match short(&imp.improvement, "IMPROVEMENT_").as_str() {
+                "remove_feature" => {
+                    let pos = civvis::hex::offset_to_axial(imp.x, imp.y);
+                    match game.map.tiles.get(&pos).and_then(|t| t.feature.as_deref()) {
+                        Some("forest") => "chop_woods".to_string(),
+                        Some("jungle") => "chop_rainforest".to_string(),
+                        Some("marsh") => "clear_marsh".to_string(),
+                        other => format!("remove_feature:{}", other.unwrap_or("none")),
+                    }
+                }
+                other => other.to_string(),
+            };
+            let known = matches!(what.as_str(), "chop_woods" | "chop_rainforest" | "clear_marsh" | "harvest_resource")
+                || game.rules.improvements.contains_key(what.as_str());
+            if !known {
+                events.push(json!({"improve": [imp.x, imp.y], "what": what, "error": "not an improvement or operation"}));
+                continue;
+            }
+            let r = game.apply(0, &Action::Improve { unit, improvement: Name::new(&what) });
+            events.push(json!({"improve": [imp.x, imp.y], "what": what, "ok": r.is_ok(),
+                               "builder_supplied_by_log": supplied,
                                "err": r.err().map(|e| format!("{e:?}"))}));
         }
         for p in &ts.produce {
