@@ -2133,6 +2133,10 @@ impl Game {
         ys.add(center);
         let citizen_plan = self.city_citizen_plan_weighted(cid, weights);
         let employed = citizen_plan.worked_tiles.len() + citizen_plan.specialists.len();
+        // The pantheons below pay plot yields (MODIFIER_CITY_PLOT_YIELDS_ADJUST_PLOT_YIELD
+        // on a plot requirement), and a city collects a plot's yields only
+        // while a citizen works it.
+        let worked_now: Vec<Pos> = citizen_plan.worked_tiles.clone();
         // Collectivism's COLLECTIVISM_FARM_FOOD_MODIFIER is a plot yield on
         // Farm plots, so it is paid where a citizen works one.
         let farm_food = self.policy_effect(city.owner, crate::name!("farm_food"));
@@ -2490,7 +2494,7 @@ impl Game {
             }
             #[cfg(test)]
             PANTHEON_TILE_CENSUSES.with(|count| count.set(count.get() + 1));
-            city.owned_tiles
+            worked_now
                 .iter()
                 .filter(|position| {
                     let tile = &self.map.tiles[position];
@@ -2511,7 +2515,7 @@ impl Game {
                 }
                 #[cfg(test)]
                 PANTHEON_TILE_CENSUSES.with(|count| count.set(count.get() + 1));
-                city.owned_tiles
+                worked_now
                     .iter()
                     .filter(|position| {
                         let tile = &self.map.tiles[position];

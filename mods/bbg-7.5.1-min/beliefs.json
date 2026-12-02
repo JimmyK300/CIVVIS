@@ -1,0 +1,10 @@
+{
+ "pantheon": {
+  "goddess_of_the_hunt": {
+   "effects": {
+    "camp_production": null
+   },
+   "note": "BBG: +1 Food from Camps (the +1 Production row is deleted; +2 Gold not modelled)"
+  }
+ }
+}
