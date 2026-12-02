@@ -2150,7 +2150,9 @@ fn great_people() {
         .collect();
     g.retired_great_people.extend(classical_bench);
     let hypatia_cost = g.gp_cost(0, "scientist");
-    assert_eq!(hypatia_cost, 78.0);
+    // A Classical person is not ahead of an Ancient world (the Ancient era
+    // prices like Classical; real Online games, 173/173 offers): base 60.
+    assert_eq!(hypatia_cost, 60.0);
     // Reaching the threshold auto-claims Hypatia. Because this Campus
     // already has a Library, her instant building is a no-op while her
     // permanent +1 Science to Libraries still applies.
@@ -2172,7 +2174,8 @@ fn great_people() {
         g.current_great_person("scientist").unwrap().0,
         "abu_al_qasim_al_zahrawi"
     );
-    assert_eq!(g.gp_cost(0, "scientist"), 307.0);
+    // One era ahead of max(world era, Classical): floor_to_5(120 x 1.3) = 155.
+    assert_eq!(g.gp_cost(0, "scientist"), 155.0);
 }
 
 #[test]
