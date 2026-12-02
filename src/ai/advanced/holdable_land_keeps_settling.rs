@@ -535,6 +535,10 @@ impl AdvancedAi {
                 // `nearly-built-keeps-its-queue`: nor a build a few turns
                 // from done. See `advanced/nearly_built_keeps_its_queue.rs`.
                 || self.nearly_built_holds(g, pid, cid)
+                || g.cities[&cid]
+                    .queue
+                    .first()
+                    .is_some_and(|head| self.backbone_queue_protected(g, pid, cid, head))
                 || !Self::holdable_land_may_displace(g, pid, cid)
             {
                 Some("its queue keeps its item")

@@ -277,6 +277,7 @@ impl AdvancedAi {
                 || self.science_campus_holds_repeat_settler(g, pid, cid, plan)
                 || city.queue.first().is_some_and(|head| {
                     self.first_capital_land_recon_holds(g, pid, cid, plan, head)
+                        || self.backbone_queue_protected(g, pid, cid, head)
                 })
                 || (hard && Self::score_expands_keeps_the_hall(g, cid))
                 || self.score_bath_holds(g, pid, cid)
