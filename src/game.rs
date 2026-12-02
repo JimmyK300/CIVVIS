@@ -6198,6 +6198,9 @@ pub struct Player {
     /// Light-years travelled after launching the Exoplanet Expedition.
     #[serde(default)]
     pub exoplanet_distance: f64,
+    /// The turn the expedition arrived ([`Game::science_victory_arrival_turn`]).
+    #[serde(default)]
+    pub exoplanet_arrival_turn: Option<u32>,
     /// Which world the expedition was aimed at, by id in [`EXOPLANET_TARGETS`].
     /// Set once, when the expedition launches, from what had been surveyed by
     /// then; `None` until then, and on a save written before targets existed.
@@ -6351,6 +6354,7 @@ impl Player {
             religious_tourism_lifetime: 0.0,
             science_projects: BTreeSet::new(),
             exoplanet_distance: 0.0,
+            exoplanet_arrival_turn: None,
             exoplanet_target: None,
             mass_driver_site: None,
             mass_driver_ore: None,
@@ -14332,11 +14336,16 @@ impl Game {
         if !p.science_projects.contains("exoplanet_expedition") {
             return 0.0;
         }
-        1.0 + p
-            .counters
-            .get("project:lagrange_laser_station")
-            .copied()
-            .unwrap_or(0) as f64
+        // Read from the game binary (binary_rules.md P2.8): +1 light-year a
+        // turn from the expedition, +1 per laser station (repeatable), +3 for
+        // first place at the International Space Station; none speed-scaled.
+        // The ISS competition is not modelled; a counter stands in for it.
+        let iss = if p.counters.get("iss_first_place").copied().unwrap_or(0) > 0 { 3.0 } else { 0.0 };
+        1.0 + iss
+            + p.counters
+                .get("project:lagrange_laser_station")
+                .copied()
+                .unwrap_or(0) as f64
             + p.counters
                 .get("project:terrestrial_laser_station")
                 .copied()
@@ -14356,6 +14365,9 @@ impl Game {
             + self.modeled_exoplanet_speed(pid))
         .min(destination);
         if self.players[pid].exoplanet_distance >= destination {
+            if self.players[pid].exoplanet_arrival_turn.is_none() {
+                self.players[pid].exoplanet_arrival_turn = Some(self.turn);
+            }
             self.set_winner(pid, "science");
         }
     }

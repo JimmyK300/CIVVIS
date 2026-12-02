@@ -335,3 +335,61 @@ fn cost_progressions_truncate_at_each_step_before_the_speed() {
     g.players[0].civics.clear();
     assert_eq!(g.game_progress_cost(0, 54.0, 1000.0), 54.0, "P = 0");
 }
+
+/// Rule 8: a route's yields are recomputed from the destination's current
+/// districts every time they are read (a district finished there raises a
+/// running route), and capacity is Foreign Trade + 1 per city with a Market
+/// or Lighthouse (read from the game binary; BBG's capacity rows are data).
+#[test]
+fn route_yields_follow_the_destinations_current_districts_and_capacity_counts_markets() {
+    let mut g = game();
+    let spots = sites(&g, 2);
+    let a = g.place_city(0, spots[0], None);
+    let b = g.place_city(0, spots[1], None);
+    let before = g.trade_route_yields(0, b);
+    let pos = *g.cities[&b].owned_tiles.iter().find(|p| **p != g.cities[&b].pos).unwrap();
+    assert!(g.complete_saved_item(0, b, &Item::District { district: Name::new("campus"), pos }));
+    let after = g.trade_route_yields(0, b);
+    assert_eq!(after.food, before.food + 1.0, "a domestic route gains the Campus's Food");
+    g.players[0].civics.clear();
+    assert_eq!(g.trade_capacity(0), 0);
+    g.players[0].civics.insert(Name::new("foreign_trade"));
+    assert_eq!(g.trade_capacity(0), 1);
+    g.cities.get_mut(&a).unwrap().buildings.push(Name::new("market"));
+    let cpos = *g.cities[&a].owned_tiles.iter().find(|p| **p != g.cities[&a].pos).unwrap();
+    assert!(g.complete_saved_item(0, a, &Item::District { district: Name::new("commercial_hub"), pos: cpos }));
+    assert_eq!(g.trade_capacity(0), 2, "one Market adds one");
+}
+
+/// Rule 9: after the four launches, the expedition covers 50 light-years x
+/// the speed (Online 25, Quick 33.5) at 1 a turn plus 1 per laser station,
+/// increments unscaled, and its arrival turn is the result the free sim
+/// optimises.
+#[test]
+fn the_expedition_arrives_after_25_light_years_at_online_and_records_its_turn() {
+    use civvis::setup::GameSpeed;
+    let mut g = game();
+    assert_eq!(g.exoplanet_destination(), 25.0);
+    g.game_speed = GameSpeed::Quick;
+    assert_eq!(g.exoplanet_destination(), 33.5);
+    g.game_speed = GameSpeed::Online;
+    for p in ["launch_earth_satellite", "launch_moon_landing", "launch_mars_colony", "exoplanet_expedition"] {
+        g.players[0].science_projects.insert(p.into());
+    }
+    g.players[0].counters.insert("project:lagrange_laser_station".to_string(), 1);
+    assert_eq!(g.exoplanet_speed(0), 2.0, "1 + one laser station");
+    g.players[0].exoplanet_distance = 21.0;
+    let last = g.players.len() - 1;
+    let mut arrived = None;
+    for _ in 0..3 {
+        g.current = last;
+        g.apply(last, &civvis::game::Action::EndTurn).unwrap();
+        if let Some(t) = g.science_victory_arrival_turn(0) {
+            arrived = Some(t);
+            break;
+        }
+    }
+    let t = arrived.expect("21 + 2 + 2 reaches 25 on the second turn");
+    assert_eq!(g.players[0].exoplanet_distance, 25.0);
+    assert_eq!(t, 42, "turns 41 and 42 each add 2");
+}

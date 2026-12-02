@@ -93,8 +93,21 @@ impl Game {
     /// The expedition's whole trip at this game's speed, when no host has
     /// said otherwise. Rounded because the host's total is a whole number
     /// and Quick's 33.5 cannot be one.
+    /// Light-years the expedition must cover (read from the game binary, see
+    /// binary_rules.md P2.8): SCIENCE_VICTORY_POINTS_REQUIRED (50) x the
+    /// speed's cost multiplier / 100, kept with its fraction (Online 25,
+    /// Quick 33.5, Standard 50, Epic 75, Marathon 150).
     pub fn exoplanet_destination(&self) -> f64 {
-        self.game_speed.scale(EXOPLANET_DESTINATION).round()
+        self.game_speed.scale(EXOPLANET_DESTINATION)
+    }
+
+    /// The turn `pid`'s Exoplanet Expedition arrived, which completes the
+    /// science victory: the four launches (Earth Satellite 900, Moon Landing
+    /// 1500, Mars Base 1800, Exoplanet Expedition 2100 at Standard, each
+    /// needing the previous), then the trip. `None` until it arrives. This
+    /// is the free-sim objective: the fewest turns to it.
+    pub fn science_victory_arrival_turn(&self, pid: usize) -> Option<u32> {
+        self.players[pid].exoplanet_arrival_turn
     }
 
     /// The Science Victory Points required in this game: the total a
