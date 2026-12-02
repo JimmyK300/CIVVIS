@@ -14046,7 +14046,8 @@ impl Game {
         past_golden: i64,
     ) -> i64 {
         let base = (dark_base * speed.slight_percent() as i64) / 100;
-        base + if era == 0 { -3 } else { 0 } + cities - 5 * past_dark + 5 * past_golden
+        // Cities beyond the first, unscaled (binary_rules.md pass 1 section 5).
+        base + if era == 0 { -3 } else { 0 } + (cities - 1).max(0) - 5 * past_dark + 5 * past_golden
     }
 
     /// The Dark Age base this ruleset uses: 14, or a mod's `engine_rules`.
@@ -14084,20 +14085,23 @@ impl Game {
         if self.world_era + 1 >= ERA_NAMES.len() {
             return;
         }
-        let progress_era = self.era_from_progress();
         let (minimum, maximum) = Self::era_turn_bounds(self.game_speed);
-        let countdown = self.game_speed.scale_turns(NEXT_ERA_COUNTDOWN_TURNS);
+        // Read from the game binary (binary_rules.md pass 1 section 4, P2.7):
+        // NEXT_ERA_TURN_COUNTDOWN (10) is not scaled by speed. With no
+        // countdown running, one starts on a turn at or past max - 10, or at
+        // or past min - 10 when at least half the living full civilizations
+        // (humans and AI; not city-states, barbarians or free cities) are in
+        // a later era than the world, a player's era being the later of its
+        // newest technology's and newest civic's. The era turns exactly 10
+        // turns after the countdown starts.
+        let countdown = NEXT_ERA_COUNTDOWN_TURNS;
         if self.world_era_countdown_end.is_none() {
             let minimum_end = self.world_era_since.saturating_add(minimum);
             let maximum_end = self.world_era_since.saturating_add(maximum);
-            if progress_era > self.world_era {
-                self.world_era_countdown_end = Some(
-                    self.turn
-                        .saturating_add(countdown)
-                        .clamp(minimum_end, maximum_end),
-                );
-            } else if self.turn.saturating_add(countdown) >= maximum_end {
-                self.world_era_countdown_end = Some(maximum_end);
+            let (ahead, alive) = self.players_ahead_of_world_era();
+            let at = self.turn.saturating_add(countdown);
+            if at >= maximum_end || (at >= minimum_end && 2 * ahead >= alive && alive > 0) {
+                self.world_era_countdown_end = Some(at);
             }
         }
         let Some(end) = self.world_era_countdown_end else {

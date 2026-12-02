@@ -268,3 +268,51 @@ fn growth_threshold_floors_once_and_housing_stops_growth_only_below_minus_four()
     // A deficit is never multiplied.
     assert_eq!(g.city_growth_surplus(0, cid, 2.0 * pop - 3.0, pop - 5.0, -8), -3.0);
 }
+
+/// Rule 6: age thresholds are fixed at the era start: base x SLIGHT (Online
+/// 80%), -3 in the Ancient era, +1 per city BEYOND THE FIRST, +5 / -5 per
+/// past golden / dark age, all unscaled (read from the game binary). The
+/// owner's Online BBG game (dark base 18) logged 21 age outcomes at the
+/// turn 31, 51 and 71 era changes (DynamicEmpires.csv: cumulative score;
+/// Player_Stats.csv: cities at that turn); all 21 follow.
+#[test]
+fn the_owners_twenty_one_age_outcomes_follow_the_read_thresholds() {
+    use civvis::setup::GameSpeed;
+    let civs: &[(&str, &[(u32, i64, &str, i64)])] = &[
+        ("Rome", &[(31, 20, "golden", 3), (51, 55, "golden", 6), (71, 96, "golden", 9)]),
+        ("Aztec", &[(31, 33, "golden", 4), (51, 43, "dark", 6), (71, 73, "golden", 8)]),
+        ("Sweden", &[(31, 34, "golden", 4), (51, 49, "dark", 5), (71, 85, "golden", 8)]),
+        ("Hungary", &[(31, 30, "golden", 3), (51, 52, "normal", 4), (71, 89, "golden", 6)]),
+        ("Babylon", &[(31, 38, "golden", 3), (51, 62, "normal", 4), (71, 90, "normal", 6)]),
+        ("Germany", &[(31, 25, "golden", 4), (51, 49, "normal", 6), (71, 77, "normal", 8)]),
+        ("Nubia", &[(31, 40, "golden", 4), (51, 57, "dark", 5), (71, 89, "golden", 7)]),
+    ];
+    let speed = GameSpeed::Online;
+    assert_eq!(Game::golden_age_threshold_for_speed(speed, 0, 0, 0, 0), 19, "first golden threshold");
+    let mut matched = 0;
+    for (civ, eras) in civs {
+        let (mut golden, mut dark) = (
+            Game::golden_age_threshold_for_speed(speed, 0, 0, 0, 0),
+            Game::normal_age_threshold_with_base(speed, 18, 0, 0, 0, 0),
+        );
+        let (mut before, mut past_dark, mut past_golden) = (0, 0, 0);
+        for (era, (turn, score, age, cities)) in eras.iter().enumerate() {
+            let earned = score - before;
+            let predicted = if earned >= golden { "golden" } else if earned < dark { "dark" } else { "normal" };
+            assert_eq!(predicted, *age, "{civ} turn {turn}: earned {earned}, golden {golden}, dark {dark}");
+            matched += 1;
+            match *age {
+                "golden" => past_golden += 1,
+                "dark" => past_dark += 1,
+                _ => {}
+            }
+            before = *score;
+            golden = Game::golden_age_threshold_for_speed(speed, era + 1, *cities, past_dark, past_golden);
+            dark = Game::normal_age_threshold_with_base(speed, 18, era + 1, *cities, past_dark, past_golden);
+        }
+    }
+    assert_eq!(matched, 21);
+    // One city adds nothing; three add two.
+    assert_eq!(Game::golden_age_threshold_for_speed(speed, 1, 1, 0, 0), 22);
+    assert_eq!(Game::golden_age_threshold_for_speed(speed, 1, 3, 0, 0), 24);
+}

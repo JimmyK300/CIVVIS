@@ -311,6 +311,21 @@ impl Game {
             .max(self.start_era)
     }
 
+    /// (players in a later era than the world, living full civilizations):
+    /// the two counts the world-era countdown compares.
+    pub(super) fn players_ahead_of_world_era(&self) -> (usize, usize) {
+        let eras: Vec<usize> = self
+            .players
+            .iter()
+            .filter(|player| {
+                player.alive && !player.is_minor && !player.is_barbarian && !player.is_free_city
+            })
+            .map(|player| self.player_era(player.id))
+            .collect();
+        (eras.iter().filter(|era| **era > self.world_era).count(), eras.len())
+    }
+
+    #[cfg(test)]
     pub(super) fn era_from_progress(&self) -> usize {
         let mut eras: Vec<usize> = self
             .players
@@ -449,7 +464,9 @@ impl Game {
         past_golden: i64,
     ) -> i64 {
         let base = (28 * speed.slight_percent() as i64) / 100;
-        base + if era == 0 { -3 } else { 0 } + cities - 5 * past_dark + 5 * past_golden
+        // THRESHOLD_SHIFT_PER_CITY counts cities beyond the first (read from
+        // the game binary, binary_rules.md pass 1 section 5), unscaled.
+        base + if era == 0 { -3 } else { 0 } + (cities - 1).max(0) - 5 * past_dark + 5 * past_golden
     }
 
     /// The era a wonder belongs to: the era of its unlocking node.

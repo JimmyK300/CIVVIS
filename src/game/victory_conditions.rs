@@ -3139,16 +3139,18 @@ fn past_ages_shift_the_next_threshold_by_the_shipped_amounts() {
             golden,
         )
     };
-    assert_eq!(t(1, 1, 0, 0), 15);
+    // Read from the game binary (binary_rules.md pass 1 section 5): the
+    // per-city shift counts cities beyond the first, so one city adds none.
+    assert_eq!(t(1, 1, 0, 0), 14);
     // Each extra city past the first raises it by one.
-    assert_eq!(t(1, 4, 0, 0), 18);
+    assert_eq!(t(1, 4, 0, 0), 17);
     // A past Dark Age makes the next Normal Age five points easier.
-    assert_eq!(t(1, 4, 1, 0), 13);
+    assert_eq!(t(1, 4, 1, 0), 12);
     // ...and a past Golden Age makes it five points harder.
-    assert_eq!(t(1, 4, 0, 1), 23);
-    assert_eq!(t(1, 4, 1, 2), 23);
+    assert_eq!(t(1, 4, 0, 1), 22);
+    assert_eq!(t(1, 4, 1, 2), 22);
     // Ancient alone carries the shipped -3 EraScoreThresholdShift.
-    assert_eq!(t(0, 1, 0, 0), 12);
+    assert_eq!(t(0, 1, 0, 0), 11);
 }
 
 #[test]

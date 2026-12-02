@@ -123,8 +123,8 @@ fn a_legacy_save_recovers_the_exact_dynamic_threshold() {
 
     assert_eq!(game.players[0].age, "normal");
     assert_eq!(
-        game.players[0].normal_age_threshold, 10,
-        "the next threshold keeps Gathering Storm's shipped -5 past-Dark adjustment"
+        game.players[0].normal_age_threshold, 9,
+        "the next threshold keeps Gathering Storm's shipped -5 past-Dark adjustment          (14 - 5; one city adds no per-city shift, binary_rules.md pass 1 section 5)"
     );
 }
 
