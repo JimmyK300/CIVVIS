@@ -1435,7 +1435,13 @@ impl Game {
     }
 
     pub fn place_city(&mut self, pid: usize, pos: Pos, name: Option<String>) -> u32 {
-        self.found_city_for(pid, pos, name)
+        let cid = self.found_city_for(pid, pos, name);
+        // A placed city (mirror, save loader, scenario) did not grow its
+        // border here: how many of its plots it took with Culture is unknown,
+        // so the border cost falls back to its owned plots beyond the first
+        // seven (`City::culture_plots`).
+        self.cities.get_mut(&cid).unwrap().culture_plots = None;
+        cid
     }
 
     pub(crate) fn found_city_for(&mut self, pid: usize, pos: Pos, name: Option<String>) -> u32 {

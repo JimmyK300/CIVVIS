@@ -43,6 +43,16 @@ fn a_culture_plot_costs_the_measured_online_curve() {
 /// its next culture plot still cost the n = 4 price. The engine used to count
 /// every owned plot past the first seven.
 #[test]
+fn a_placed_city_falls_back_to_its_owned_plots() {
+    // Mirrored and loaded cities are placed: their culture-plot count is
+    // unknown, so the price uses the owned plots beyond the first seven.
+    let mut g = online_game();
+    let pos = *g.map.tiles.keys().find(|p| g.map.tiles[*p].terrain.as_str() == "plains" && !g.units.values().any(|u| u.pos == **p)).unwrap();
+    let cid = g.place_city(0, pos, None);
+    assert_eq!(g.cities[&cid].culture_plots, None);
+}
+
+#[test]
 fn bought_plots_do_not_raise_the_next_culture_plot() {
     let mut g = online_game();
     let pos = *g
@@ -54,7 +64,10 @@ fn bought_plots_do_not_raise_the_next_culture_plot() {
             t.terrain.as_str() == "plains" && !g.units.values().any(|u| u.pos == **p)
         })
         .unwrap();
-    let cid = g.place_city(0, pos, None);
+    // Founded by a settler: a real founding counts its culture plots from 0.
+    let settler = g.spawn_unit("settler", 0, pos);
+    g.apply(0, &Action::FoundCity { unit: settler }).unwrap();
+    let cid = *g.cities.iter().find(|(_, c)| c.pos == pos).map(|(id, _)| id).unwrap();
     assert_eq!(g.cities[&cid].culture_plots, Some(0));
     // Hand the city five more plots, as purchases would.
     let extra: Vec<civvis::Pos> = g
