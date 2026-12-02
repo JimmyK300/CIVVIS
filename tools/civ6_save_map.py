@@ -36,6 +36,15 @@ owner's second game, 30 consecutive autosaves, 2026-12-02):
 
 City record: ``0x33 | id | x | y | 12 bytes | 0xFFFFFFFF | id | population``
 (uint32 each) followed within 3 KB by the city's ``LOC_CITY_NAME_*`` key.
+After the name: ``uint32 37`` then 37 int32 (A), ``uint32 37`` then 37 int32
+(B): one entry per plot within three rings of the city. A marks the plots the
+city works (index 0, the centre, is always 1), B the plots it works because a
+citizen is locked there. Plot order: index 0 is the centre; ring k starts k
+steps north-east of it and walks clockwise (SE, SW, W, NW, NE, E edges).
+Verified on 100 consecutive autosaves of three games (2026-12-02), every
+seat: every marked plot is owned by the city, |A| + |B| = population + 1, and the yields
+of the marked plots reproduce the game's logged food and production for the
+capital on every turn before other rules enter (see ``city_worked_plots``).
 Verified: all 22 players' city count and total population at turn 29 equal
 the game's own Player_Stats.csv; see ``tools/civ6_owner_game.py state``.
 
@@ -247,6 +256,46 @@ def cities(blob: bytes, tiles: list[dict] | None = None, width: int = 96, height
     return out
 
 
+def city_ring_plots(x: int, y: int, width: int = 96, height: int = 60) -> list[tuple[int, int] | None]:
+    """The 37 plots of a city's work area in the save's own index order."""
+    out: list[tuple[int, int] | None] = [(x, y)]
+    for k in (1, 2, 3):
+        pos: tuple[int, int] | None = (x, y)
+        for _ in range(k):
+            pos = neighbour(*pos, 0, width, height) if pos else None
+        for d in (2, 3, 4, 5, 0, 1):
+            for _ in range(k):
+                out.append(pos)
+                pos = neighbour(*pos, d, width, height) if pos else None
+    return out
+
+
+def city_worked_plots(blob: bytes, towns: list[dict], width: int = 96, height: int = 60) -> dict[tuple[int, int], dict]:
+    """City plot (x, y) -> {"worked": [(x, y)...], "locked": [(x, y)...]} from
+    the two 37-entry arrays after the city's name (worked includes the centre).
+
+    City ids are per player (every seat's first city has the same id), so a
+    record is matched to its city by id and plot together."""
+    out: dict[tuple[int, int], dict] = {}
+    wanted = {(c["id"], c["x"], c["y"]) for c in towns}
+    for match in CITY.finditer(blob):
+        cid = struct.unpack("<I", match.group(1))[0]
+        x, y = struct.unpack("<ii", match.group(2) + match.group(3))
+        if (cid, x, y) not in wanted or (x, y) in out:
+            continue
+        start = match.start()
+        name = blob.find(b"LOC_CITY_NAME_", start, start + 3000)
+        at = blob.find(b"\x25\x00\x00\x00", name, name + 200) if name >= 0 else -1
+        if at < 0 or u32(blob, at + 152) != 37:
+            continue
+        a = struct.unpack_from("<37i", blob, at + 4)
+        b = struct.unpack_from("<37i", blob, at + 156)
+        ring = city_ring_plots(x, y, width, height)
+        out[(x, y)] = {"worked": [ring[i] for i, v in enumerate(a) if v],
+                       "locked": [ring[i] for i, v in enumerate(b) if v]}
+    return out
+
+
 def river_rv(mask: int) -> int:
     """Civ 6 edge mask (bit 0 = NE) -> the CIVVIS mirror's ``rv`` (bit 0 = E)."""
     return ((mask >> 1) | ((mask & 1) << 5)) & 0x3F
@@ -286,6 +335,10 @@ def main(argv: list[str] | None = None) -> int:
     names = type_names(args.cache)
     tiles = plots(blob, names, args.width, args.height)
     towns = cities(blob, tiles, args.width, args.height)
+    worked = city_worked_plots(blob, towns, args.width, args.height)
+    for c in towns:
+        if (c["x"], c["y"]) in worked:
+            c["worked"], c["locked"] = worked[(c["x"], c["y"])]["worked"], worked[(c["x"], c["y"])]["locked"]
     terrain = collections.Counter(t["terrain"] for t in tiles)
     print(f"{len(tiles)} plots, {len(towns)} cities; state stream {len(blob)} bytes")
     for name, n in terrain.most_common():

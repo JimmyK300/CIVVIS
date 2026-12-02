@@ -41,21 +41,36 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import civ6_save_map as save_map  # noqa: E402
 
 HUMAN = 0
+# Which game of a multi-game session to keep: None = the last one, else the
+# 0-based index of the game (a game starts at the top of a file or where turn 1
+# follows a later turn). Set by --game.
+GAME_INDEX: int | None = None
 
 
 # --------------------------------------------------------------------------- logs
 
-def surviving(rows, turn_of):
-    out, last = [], 0
+def surviving(rows, turn_of, game: int | None = None):
+    """The surviving branch of one game (GAME_INDEX unless ``game`` is given)."""
+    game = GAME_INDEX if game is None else game
+    games, out, last = [], [], 0
     for row in rows:
         turn = turn_of(row)
         if turn is None:
             continue
         if turn < last:
-            out = [r for r in out if turn_of(r) < turn] if turn > 1 else []
+            # City_BuildQueue.csv has no turn-1 rows, so a game starts at
+            # turn 1 or 2; a drop to a later turn is a reload.
+            if not (turn <= 2 and last >= 4):
+                out = [r for r in out if turn_of(r) < turn]
+            else:
+                games.append(out)
+                out = []
         last = turn
         out.append(row)
-    return out
+    games.append(out)
+    if game is None:
+        return games[-1]
+    return games[game] if game < len(games) else []
 
 
 def read_csv(logs: Path, name: str):
@@ -106,13 +121,18 @@ CIVICS_CMD = re.compile(r"CivicsCommand: ePlayer=(\d+), eCivicCommandType=([A-Z_
 def net_commands(logs: Path) -> list[dict]:
     """The human player's sent commands on the surviving branch, in order."""
     commands: list[dict] = []
+    games: list[list[dict]] = []
     turn = last = 0
     seq = 0
     for raw in open(logs / "net_message_debug.log", encoding="utf-8", errors="replace"):
         line = STAMP.sub("", raw.rstrip("\n"))
         if line.startswith("Game Turn:"):
             turn = int(line.split(":")[1])
-            if turn <= last:
+            if turn == 1 and last > 1:
+                # A new game: keep the finished one for --game.
+                games.append(commands)
+                commands = []
+            elif turn <= last:
                 # A turn marker repeated or lower is a reload of that turn's
                 # autosave (turn 1: a restart): its earlier commands are void.
                 commands = [c for c in commands if c["turn"] < turn]
@@ -154,6 +174,9 @@ def net_commands(logs: Path) -> list[dict]:
             command["turn"] = turn
             command["seq"] = seq
             commands.append(command)
+    games.append(commands)
+    if GAME_INDEX is not None:
+        commands = games[GAME_INDEX] if GAME_INDEX < len(games) else []
     # The game sends some commands twice (SEND then a repeat with the same
     # payload, e.g. FOUND_CITY); drop exact back-to-back repeats.
     out = []
@@ -697,7 +720,12 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--logs", type=Path, required=True)
     r.add_argument("--replay", type=Path, required=True)
     r.add_argument("--out", type=Path)
+    for sp in (a, v, s, c, r):
+        sp.add_argument("--game", type=int, default=None,
+                        help="0-based game index within a multi-game session's logs (default: the last game)")
     args = parser.parse_args(argv)
+    global GAME_INDEX
+    GAME_INDEX = getattr(args, "game", None)
     if args.cmd == "compare":
         out = compare(args.logs, args.replay)
         if args.out:
