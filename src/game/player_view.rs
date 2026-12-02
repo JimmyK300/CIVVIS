@@ -643,6 +643,7 @@ fn public_city(c: &RememberedCity) -> City {
         pop: c.pop,
         food: 0.0,
         production: 0.0,
+        founded_turn: None,
         production_progress: Default::default(),
         strategic_resource_commitments: Default::default(),
         border_culture: 0.0,

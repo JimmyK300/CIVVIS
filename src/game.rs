@@ -4265,6 +4265,15 @@ pub struct City {
     pub pop: i32,
     pub food: f64,
     pub production: f64,
+    /// The turn a unit founded this city, when it was founded by a unit
+    /// (`Action::FoundCity`). Civilization VI adds nothing to a city's food or
+    /// production stores at the end of the turn it was founded: in a real
+    /// Online game every new city's first build-queue row shows one tick of
+    /// production (four of four cities), and the capital's growth to size 2
+    /// on turn 5 rules out a founding-turn food tick. Cities placed by
+    /// `place_city` (mirrors, scenarios) carry `None` and process normally.
+    #[serde(default)]
+    pub founded_turn: Option<u32>,
     /// Banked progress for paused builds. `production` is the active build's
     /// progress (or unassigned overflow when the queue is empty).
     #[serde(default)]

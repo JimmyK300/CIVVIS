@@ -1370,6 +1370,8 @@ impl Game {
             return Err("Isolationism forbids settling new cities".into());
         }
         let cid = self.found_city_for(pid, u.pos, None);
+        let turn = self.turn;
+        self.cities.get_mut(&cid).unwrap().founded_turn = Some(turn);
         self.break_promises_on_settlement(pid, self.cities[&cid].pos);
         if self.empire_building_sum(pid, |building| {
             building
@@ -1427,6 +1429,7 @@ impl Game {
             pop: 1,
             food: 0.0,
             production: 0.0,
+            founded_turn: None,
             production_progress: BTreeMap::new(),
             strategic_resource_commitments: BTreeMap::new(),
             border_culture: 0.0,

@@ -506,7 +506,16 @@ impl Game {
                     &self.rules.projects[project]
                 )
         );
-        let surplus = self.city_growth_surplus(pid, cid, ys.food, housing, am);
+        // Founded last turn: cities are processed at the start of their
+        // owner's next turn, so this is the founding turn's tick, and nothing
+        // reaches the city's own stores (see `City::founded_turn`). Its
+        // yields still count for the empire.
+        let founding_turn = self.cities[&cid].founded_turn.map(|t| t + 1) == Some(self.turn);
+        let surplus = if founding_turn {
+            0.0
+        } else {
+            self.city_growth_surplus(pid, cid, ys.food, housing, am)
+        };
         let mut grew = false;
         let mut grew_to: Option<i64> = None;
         {
@@ -522,7 +531,7 @@ impl Game {
                 city.pop = (city.pop - 1).max(1);
                 city.food = 0.0;
             }
-            let produced = base_produced * production_multiplier;
+            let produced = if founding_turn { 0.0 } else { base_produced * production_multiplier };
             if repair_project {
                 let can_repair = {
                     let city = &self.cities[&cid];
