@@ -43,6 +43,16 @@ impl Game {
     /// dials; an era's worth of research is the part that decides what the
     /// game *is*.
     pub(super) fn open_in_start_era(&mut self) {
+        // StartEras.Gold for an Ancient start (10), scaled by the speed's
+        // cost percentage: every major and city-state's first Player_Stats
+        // row reads 5 gold at Online speed before any city exists (owner
+        // game, session 5 log). Arenas keep their own treasuries.
+        if self.start_era == 0 && !self.is_arena() {
+            let gold = self.game_speed.scale(10.0);
+            for player in self.players.iter_mut().filter(|p| !p.is_barbarian) {
+                player.gold += gold;
+            }
+        }
         if self.start_era == 0 {
             return;
         }
