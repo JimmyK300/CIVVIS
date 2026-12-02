@@ -1,0 +1,38 @@
+{
+ "big_ben": {
+  "cost": 1620
+ },
+ "bolshoi_theatre": {
+  "cost": 1360
+ },
+ "broadway": {
+  "cost": 1450
+ },
+ "cristo_redentor": {
+  "cost": 1240
+ },
+ "forbidden_city": {
+  "cost": 1060
+ },
+ "great_library": {
+  "cost": 500
+ },
+ "hanging_gardens": {
+  "cost": 220
+ },
+ "hermitage": {
+  "cost": 1360
+ },
+ "kilwa_kisiwani": {
+  "cost": 800
+ },
+ "oxford_university": {
+  "cost": 1450
+ },
+ "sydney_opera_house": {
+  "cost": 1620
+ },
+ "temple_artemis": {
+  "cost": 220
+ }
+}

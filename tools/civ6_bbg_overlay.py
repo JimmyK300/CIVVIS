@@ -1,0 +1,166 @@
+"""Generate a minimal BBG data overlay (a CIVVIS mod folder) from the game's own compiled rules.
+
+The owner's games run Better Balanced Game 7.5.1 on Gathering Storm. The game
+compiles its rules, mods included, into ``DebugGameplay.sqlite``; this tool
+compares a COPY of that database with base Gathering Storm (the install's
+Base + Expansion1 + Expansion2 data XML) and writes, as CIVVIS JSON overlay
+rows, only what (a) BBG changed and (b) CIVVIS models as data:
+
+  units / buildings / wonders / districts / projects   production cost and
+                                                        cost progression
+  resources                                             food / production yields
+
+Rows that BBG changed but CIVVIS has no entry for are listed in mod.json
+(``unmapped``) rather than dropped silently. Engine-level BBG rules that are
+not data in CIVVIS (district under-built discount 35%/20%, techs ahead of the
+world era +30%, Dark-age base 18, BBCC city-centre yields, Trajan's free
+monument gated on Early Empire) are listed in mod.json (``engine_rules``) for
+the engine's BBG switch; they are not in these files.
+
+Base rules stay the default: the folder is only used when passed with --mods.
+
+With --logs it also re-runs the production-cost fit of
+``civ6_log_rules_check.py`` with the formula over base data + this overlay, so
+the overlay can be checked against the formula over the full cache.
+
+  python tools/civ6_bbg_overlay.py --cache COPY_OF_DebugGameplay.sqlite \
+      --install CIV6_DIR --out mods/bbg-7.5.1-min [--logs GAME_LOGS]
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sqlite3
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import civ6_log_rules_check as costs  # noqa: E402
+
+ROOT = Path(__file__).resolve().parent.parent
+YIELDS = {"YIELD_FOOD": "food", "YIELD_PRODUCTION": "production"}
+ENGINE_RULES = {
+    "district_underbuilt_discount_pct": {"specialty": 35, "government_plaza": 20,
+                                         "source": "cache Districts.CostProgressionParam1"},
+    "tech_cost_pct_after_world_era": {"value": 30, "source": "BBG sql/Base/base.sql:314"},
+    "dark_age_threshold_base": {"value": 18, "source": "BBG sql/XP1/Other_XP1_or_XP2.sql:364"},
+    "bbcc_city_centre": {"mode": "capital only, maximum yields (inferred from the owner's games)",
+                         "flat": {"food": 3, "production": 1}, "hills": {"food": 2, "production": 2},
+                         "source": "BBG scripts/bbg_script.lua OnBCYCityBuiltLegacy; sql/bbcc"},
+    "trajan_free_building_from": {"civic": "early_empire", "source": "BBG sql/Base/Rome.sql:5"},
+}
+
+
+def install_resource_yields(root: Path) -> dict[str, dict[str, int]]:
+    """Base GS Resource_YieldChanges (food/production) from the install XML."""
+    out: dict[str, dict[str, int]] = {}
+    row = re.compile(r'<Row\s+ResourceType="([A-Z_]+)"\s+YieldType="([A-Z_]+)"\s+YieldChange="(-?\d+)"')
+    for folder in (root / "Base/Assets/Gameplay/Data", root / "DLC/Expansion1/Data", root / "DLC/Expansion2/Data"):
+        for xml in sorted(folder.glob("*.xml")):
+            for res, yld, amount in row.findall(xml.read_text(errors="replace")):
+                if yld in YIELDS:
+                    out.setdefault(res, {})[YIELDS[yld]] = int(amount)
+    return out
+
+
+def cache_resource_yields(cache: Path) -> dict[str, dict[str, int]]:
+    con = sqlite3.connect(cache.resolve().as_uri() + "?mode=ro", uri=True)
+    out: dict[str, dict[str, int]] = {}
+    for res, yld, amount in con.execute("select ResourceType, YieldType, YieldChange from Resource_YieldChanges"):
+        if yld in YIELDS:
+            out.setdefault(res, {})[YIELDS[yld]] = int(amount)
+    return out
+
+
+def cost_row(kind: str, spec: tuple[float, str, float]) -> dict:
+    cost, model, param = spec
+    row: dict = {"cost": int(cost) if float(cost).is_integer() else cost}
+    if kind == "unit":
+        if model == "COST_PROGRESSION_PREVIOUS_COPIES":
+            row.update({"cost_progression_per_copy": int(param), "cost_progression_max_pct": None})
+        elif model == "COST_PROGRESSION_GAME_PROGRESS":
+            row.update({"cost_progression_max_pct": int(param), "cost_progression_per_copy": None})
+    return row
+
+
+def generate(cache: Path, install: Path) -> tuple[dict[str, dict], dict]:
+    base = costs.ruleset_from_install(install)
+    bbg = costs.ruleset_from_cache(cache)
+    files: dict[str, dict] = {k: {} for k in ("units", "buildings", "wonders", "districts", "projects", "resources")}
+    applied: dict[str, tuple] = {}
+    unmapped, engine_only = [], []
+    for game_type in sorted(set(base.items) & set(bbg.items)):
+        if base.items[game_type] == bbg.items[game_type]:
+            continue
+        b, n = base.items[game_type], bbg.items[game_type]
+        if game_type.startswith("DISTRICT_") and b[0] == n[0] and b[1] == n[1]:
+            engine_only.append(game_type)  # only the under-built discount changed: engine rule
+            continue
+        mapped = costs.civvis_item(game_type, ROOT / "data")
+        if mapped is None:
+            unmapped.append(game_type)
+            continue
+        kind, key = mapped
+        files[{"unit": "units", "building": "buildings", "wonder": "wonders",
+               "district": "districts", "project": "projects"}[kind]][key] = cost_row(kind, n)
+        applied[game_type] = n
+    base_y, bbg_y = install_resource_yields(install), cache_resource_yields(cache)
+    engine_resources = json.loads((ROOT / "data/resources.json").read_text(encoding="utf-8"))
+    for res in sorted(set(base_y) | set(bbg_y)):
+        if base_y.get(res, {}) == bbg_y.get(res, {}):
+            continue
+        key = res.replace("RESOURCE_", "").lower()
+        if key not in engine_resources:
+            unmapped.append(res)
+            continue
+        yields = dict(engine_resources[key].get("yields", {}))
+        for y in YIELDS.values():
+            if y in bbg_y.get(res, {}):
+                yields[y] = bbg_y[res][y]
+            else:
+                yields.pop(y, None)
+        files["resources"][key] = {"yields": yields}
+    meta = {"name": "BBG 7.5.1 minimal (owner replays)",
+            "description": "Generated by tools/civ6_bbg_overlay.py from the game's compiled rules: only BBG "
+                           "rows the owner's replays need that CIVVIS holds as data. Off unless passed with --mods.",
+            "engine_rules": ENGINE_RULES, "unmapped": unmapped, "district_discount_only": engine_only}
+    return {k: v for k, v in files.items() if v} | {"mod": meta}, applied
+
+
+def fit(logs: Path, cache: Path, install: Path, applied: dict[str, tuple]) -> None:
+    owners = costs.city_owner_map(cache)
+    base = costs.ruleset_from_install(install)
+    over = costs.Ruleset("install + overlay + engine discount")
+    over.items = dict(base.items)
+    over.items.update(applied)
+    bbg = costs.ruleset_from_cache(cache)
+    for k, v in bbg.items.items():  # the discount is an engine rule: take Param1 for districts
+        if k.startswith("DISTRICT_") and k in over.items and over.items[k][1] == v[1]:
+            over.items[k] = (over.items[k][0], v[1], v[2])
+    over.techs, over.civics = base.techs, base.civics
+    for rules in (bbg, over, base):
+        results = costs.check(logs, rules, owners, 50, None)
+        print(f"{rules.name}: {sum(r['match'] for r in results)}/{len(results)} logged costs reproduced")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--cache", type=Path, required=True)
+    parser.add_argument("--install", type=Path, required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--logs", type=Path)
+    args = parser.parse_args(argv)
+    files, applied = generate(args.cache, args.install)
+    args.out.mkdir(parents=True, exist_ok=True)
+    for name, body in files.items():
+        (args.out / f"{name}.json").write_text(json.dumps(body, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    print({k: len(v) for k, v in files.items() if k != "mod"}, "unmapped:", files["mod"]["unmapped"])
+    if args.logs:
+        fit(args.logs, args.cache, args.install, applied)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

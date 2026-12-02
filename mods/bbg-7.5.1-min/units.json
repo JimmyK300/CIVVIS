@@ -1,0 +1,69 @@
+{
+ "at_crew": {
+  "cost": 460
+ },
+ "cavalry": {
+  "cost": 310
+ },
+ "courser": {
+  "cost": 180
+ },
+ "crouching_tiger": {
+  "cost": 170
+ },
+ "heavy_chariot": {
+  "cost": 90
+ },
+ "keshig": {
+  "cost": 180
+ },
+ "knight": {
+  "cost": 200
+ },
+ "line_infantry": {
+  "cost": 330
+ },
+ "machine_gun": {
+  "cost": 600
+ },
+ "medic": {
+  "cost": 300
+ },
+ "mountie": {
+  "cost": 360
+ },
+ "musketman": {
+  "cost": 220
+ },
+ "pike_and_shot": {
+  "cost": 290
+ },
+ "pikeman": {
+  "cost": 200
+ },
+ "quadrireme": {
+  "cost": 160
+ },
+ "saka_horse_archer": {
+  "cost": 70
+ },
+ "skirmisher": {
+  "cost": 120
+ },
+ "spy": {
+  "cost": 120,
+  "cost_progression_max_pct": 500,
+  "cost_progression_per_copy": null
+ },
+ "varu": {
+  "cost": 110
+ },
+ "war_cart": {
+  "cost": 40
+ },
+ "warrior_monk": {
+  "cost": 60,
+  "cost_progression_max_pct": 1000,
+  "cost_progression_per_copy": null
+ }
+}

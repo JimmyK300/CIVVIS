@@ -1,0 +1,47 @@
+{
+ "airport": {
+  "cost": 400
+ },
+ "amphitheater": {
+  "cost": 120
+ },
+ "coal_power_plant": {
+  "cost": 330
+ },
+ "electronics_factory": {
+  "cost": 290
+ },
+ "factory": {
+  "cost": 290
+ },
+ "flood_barrier": {
+  "cost": 120
+ },
+ "food_market": {
+  "cost": 290
+ },
+ "hangar": {
+  "cost": 320
+ },
+ "medieval_walls": {
+  "cost": 200
+ },
+ "ordu": {
+  "cost": 90
+ },
+ "seaport": {
+  "cost": 360
+ },
+ "stable": {
+  "cost": 90
+ },
+ "tsikhe": {
+  "cost": 100
+ },
+ "walls": {
+  "cost": 100
+ },
+ "workshop": {
+  "cost": 160
+ }
+}

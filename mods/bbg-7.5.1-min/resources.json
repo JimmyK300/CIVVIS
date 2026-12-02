@@ -1,0 +1,42 @@
+{
+ "honey": {
+  "yields": {
+   "food": 2
+  }
+ },
+ "incense": {
+  "yields": {
+   "faith": 1,
+   "food": 1
+  }
+ },
+ "jade": {
+  "yields": {
+   "culture": 1,
+   "production": 1
+  }
+ },
+ "mercury": {
+  "yields": {
+   "food": 1,
+   "science": 1
+  }
+ },
+ "pearls": {
+  "yields": {
+   "faith": 1,
+   "production": 1
+  }
+ },
+ "spices": {
+  "yields": {
+   "food": 1
+  }
+ },
+ "tea": {
+  "yields": {
+   "food": 1,
+   "science": 1
+  }
+ }
+}

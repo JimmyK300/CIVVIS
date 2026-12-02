@@ -1,0 +1,47 @@
+{
+ "acropolis": {
+  "cost": 30
+ },
+ "bath": {
+  "cost": 20
+ },
+ "canal": {
+  "cost": 36
+ },
+ "copacabana": {
+  "cost": 30
+ },
+ "cothon": {
+  "cost": 30
+ },
+ "dam": {
+  "cost": 36
+ },
+ "hansa": {
+  "cost": 30
+ },
+ "ikanda": {
+  "cost": 30
+ },
+ "lavra": {
+  "cost": 30
+ },
+ "mbanza": {
+  "cost": 30
+ },
+ "neighborhood": {
+  "cost": 40
+ },
+ "royal_navy_dockyard": {
+  "cost": 30
+ },
+ "seowon": {
+  "cost": 30
+ },
+ "street_carnival": {
+  "cost": 30
+ },
+ "suguba": {
+  "cost": 30
+ }
+}
