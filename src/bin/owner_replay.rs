@@ -425,6 +425,11 @@ fn snapshot(game: &Game) -> Value {
         "maintenance": {"units": game.unit_gold_maintenance(0),
                         "infrastructure": game.infrastructure_gold_maintenance(0)},
         "era_score": p.era_score, "age": p.age,
+        // Historic moments awarded so far this game (moment -> count), to
+        // diff against DynamicEmpires.csv moment by moment.
+        "moments": p.counters.iter()
+            .filter_map(|(k, v)| k.strip_prefix("historic_moment_awards:").map(|m| (m.to_string(), *v)))
+            .collect::<BTreeMap<String, i64>>(),
         "city_list": cities,
     })
 }

@@ -287,3 +287,13 @@ fn purchases_price_in_whole_numbers_and_round_down_to_five() {
     // Scout: 30 Production at Standard, 15 at Online; Gold 4 x 15 = 60.
     assert_eq!(g.unit_purchase_cost(0, cid, "scout", "gold"), Some(60.0));
 }
+
+/// Not a rule: prints the shipped ruleset fingerprint so the lib test that
+/// pins it (`shipped_ruleset_fingerprint_tracks_the_audited_firaxis_rows`)
+/// can be re-pinned without running the lib harness. Run with --nocapture.
+#[test]
+fn print_the_shipped_ruleset_fingerprint() {
+    let fp = civvis::rules::Rules::shipped().source_fingerprint().to_string();
+    eprintln!("RULESET_FINGERPRINT {fp}");
+    assert!(fp.starts_with("fnv1a64:"));
+}

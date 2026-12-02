@@ -360,9 +360,14 @@ fn shipped_ruleset_fingerprint_tracks_the_audited_firaxis_rows() {
     // Moved again by the district-building policy notes (#6141): Rationalism,
     // Free Market, Grand Opera and Simultaneum now say they pay in two halves.
     // No number, name or rule changed.
+    // Moved again by phase 9: Lisbon and Palenque appended to the city-state
+    // roster, and the Deity row's AI bonuses read from the game binary
+    // (+40/+100 %, XP 50, 5 boosts). Value printed by the integration test
+    // `phase9_rules::print_the_shipped_ruleset_fingerprint` (this lib test
+    // itself was not run).
     assert_eq!(
         Rules::shipped().source_fingerprint(),
-        "fnv1a64:6caedeeffdd05d84"
+        "fnv1a64:19c5c11981fcaa88"
     );
 }
 
