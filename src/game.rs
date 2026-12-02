@@ -12571,6 +12571,19 @@ impl Game {
             .sum()
     }
 
+    /// A building effect that reaches every city of the owner, summed over
+    /// the owner's cities: the Audience Chamber's Governor rows ship as
+    /// MODIFIER_PLAYER_CITIES_* with CITY_HAS_GOVERNOR_REQUIREMENTS, so they
+    /// pay in each city with an established Governor, not only where the
+    /// building stands.
+    pub(crate) fn player_building_effect(&self, pid: usize, effect: impl crate::effect_map::EffectKey) -> f64 {
+        self.cities
+            .values()
+            .filter(|city| city.owner == pid)
+            .map(|city| self.city_building_effect(city, effect))
+            .sum()
+    }
+
     fn empire_wonder_effect(&self, pid: usize, effect: impl crate::effect_map::EffectKey) -> f64 {
         // No wonder in the ruleset grants anything towards this, so no
         // arrangement of built wonders can either — and the alternative is

@@ -2275,6 +2275,17 @@ impl Game {
             ys.faith += self.policy_effect(city.owner, crate::name!("capital_faith"));
         }
         ys.production += self.policy_effect(city.owner, crate::name!("city_production"));
+        // BBG's Audience Chamber: +Food in every city of its owner with an
+        // established Governor (GOV_TALL_FOOD_BUFF, a PLAYER_CITIES row).
+        if self.city_governor_active(city.owner, city.id) {
+            ys.food += self.player_building_effect(city.owner, crate::name!("governor_city_food"));
+        }
+        // BBG's Craftsmen: +Production in cities with an Industrial Zone
+        // (BBG_CRAFTSMEN_FLAT_PROD, BBG_CITY_HAS_DISTRICT_INDUSTRIAL_ZONE).
+        if self.city_has_active_district_family(city, crate::name!("industrial_zone")) {
+            ys.production +=
+                self.policy_effect(city.owner, crate::name!("industrial_zone_city_production"));
+        }
         // A civilization whose signature ability is a flat yield in every city
         // pays it here, once per city, alongside the policy that does the same.
         ys.food += self.civ_effect(city.owner, crate::name!("city_food"));

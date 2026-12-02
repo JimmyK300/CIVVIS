@@ -342,7 +342,7 @@ impl Game {
             }
         }
         if self.city_governor_active(city.owner, city.id) {
-            supply += self.city_building_effect(city, crate::name!("governor_city_amenity"));
+            supply += self.player_building_effect(city.owner, crate::name!("governor_city_amenity"));
         }
         for position in &city.owned_tiles {
             let Some(feature) = self.map.tiles[position].feature.as_deref() else {

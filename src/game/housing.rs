@@ -242,13 +242,12 @@ impl Game {
                     .copied()
                     .unwrap_or(0.0);
             }
-            if self.city_governor_active(city.owner, city.id) {
-                s.buildings += building
-                    .effects
-                    .get("governor_city_housing")
-                    .copied()
-                    .unwrap_or(0.0);
-            }
+        }
+        // The Audience Chamber houses every city of its owner that has an
+        // established Governor (MODIFIER_PLAYER_CITIES_ADJUST_POLICY_HOUSING
+        // with CITY_HAS_GOVERNOR_REQUIREMENTS), not only its own city.
+        if self.city_governor_active(city.owner, city.id) {
+            s.buildings += self.player_building_effect(city.owner, crate::name!("governor_city_housing"));
         }
         if self.city_religion(city).is_some() {
             if self.city_has_active_building_family(city, crate::name!("shrine")) {

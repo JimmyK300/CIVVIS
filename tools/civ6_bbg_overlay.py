@@ -182,6 +182,22 @@ def generate(cache: Path, install: Path) -> tuple[dict[str, dict], dict]:
     # CITY_AMENITIES_FOR_FREE): the Palace gives 1 Amenity (base GS
     # Expansion2_Buildings.xml:117-119 raises it to 2).
     files.setdefault("buildings", {}).setdefault("palace", {})["amenity"] = 1
+    # BBG sql/XP1/Buildings_XP1_or_XP2.sql:29-38: the Audience Chamber gives
+    # cities with a Governor 1 Amenity (GS 2), 3 Housing (GS 4) and +3 Food
+    # (GOV_TALL_FOOD_BUFF, new); cache BuildingModifiers for BUILDING_GOV_TALL.
+    files["buildings"]["audience_chamber"] = {"effects": {
+        "governor_city_amenity": 1, "governor_city_housing": 3, "governor_city_food": 3}}
+    # Policy rows the owner's games slot (cache PolicyModifiers, BBG
+    # sql/Base/Policies.sql): Caravansaries and Triangular Trade add +1
+    # Production to international routes (BBG_CARAVANSARIES_TRADEROUTEPRODUCTION,
+    # BBG_TRIANGULAR_TRADE_TRADEROUTEPRODUCTION); Craftsmen is +50% (GS 100%)
+    # Industrial Zone adjacency and +2 Production in cities with an Industrial
+    # Zone (Policies.sql:409-417, BBG_CRAFTSMEN_FLAT_PROD).
+    files["policies"] = {
+        "caravansaries": {"effects": {"international_trade_production": 1}},
+        "triangular_trade": {"effects": {"international_trade_production": 1}},
+        "craftsmen": {"effects": {"industrial_zone_adjacency_pct": 50, "industrial_zone_city_production": 2}},
+    }
     # Governor promotions the owner's games took (decoded from the saves), food
     # and production only, checked by hand against the cache's
     # GovernorPromotionModifiers. Promotion keys are the Civ 6 type without

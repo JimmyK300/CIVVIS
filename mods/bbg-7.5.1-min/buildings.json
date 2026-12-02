@@ -5,6 +5,13 @@
  "amphitheater": {
   "cost": 120
  },
+ "audience_chamber": {
+  "effects": {
+   "governor_city_amenity": 1,
+   "governor_city_food": 3,
+   "governor_city_housing": 3
+  }
+ },
  "coal_power_plant": {
   "cost": 330
  },

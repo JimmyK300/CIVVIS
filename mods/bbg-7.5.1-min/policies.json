@@ -1,0 +1,18 @@
+{
+ "caravansaries": {
+  "effects": {
+   "international_trade_production": 1
+  }
+ },
+ "craftsmen": {
+  "effects": {
+   "industrial_zone_adjacency_pct": 50,
+   "industrial_zone_city_production": 2
+  }
+ },
+ "triangular_trade": {
+  "effects": {
+   "international_trade_production": 1
+  }
+ }
+}
