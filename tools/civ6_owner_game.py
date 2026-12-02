@@ -284,8 +284,13 @@ def actions(logs: Path) -> dict:
             "human_cities": cities_of_human}
 
 
-ROME_NAMES = ("ROME", "ANTIUM", "RAVENNA", "PUTEOLI", "OSTIA", "CUMAE", "LUGDUNUM", "DUROCORTORUM",
-              "AQUILEIA", "CAESARAUGUSTA", "ARRETIUM", "MEDIOLANUM", "BRUNDISIUM", "CAPUA", "TARENTUM")
+# Rome's full city-name list (the game's CityNames rows for CIVILIZATION_ROME)
+# plus two older guesses kept for compatibility.
+ROME_NAMES = ("ROME", "OSTIA", "ANTIUM", "CUMAE", "AQUILEIA", "RAVENNA", "PUTEOLI", "ARRETIUM",
+              "MEDIOLANUM", "LUGDUNUM", "ARPINUM", "SETIA", "VELITRAE", "DUROCORTORUM", "BRUNDISIUM",
+              "CAESARAUGUSTA", "PALMYRA", "HISPALIS", "CAESAREA", "ARTAXATA", "PAPHOS", "SALONAE",
+              "EBURACUM", "LAURIACUM", "VERONA", "COLONIA_AGRIPPINA", "NARBO", "TINGI", "SARMIZEGETUSA",
+              "SIRMIUM", "POMPEII", "CAPUA", "TARENTUM")
 
 
 def human_cities(queue: list[dict], stats) -> set[str]:
