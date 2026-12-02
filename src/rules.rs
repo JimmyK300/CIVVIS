@@ -508,6 +508,16 @@ pub struct ImprovementSpec {
 pub struct UnitSpec {
     pub class: String,
     pub cost: f64,
+    /// `COST_PROGRESSION_PREVIOUS_COPIES` Param1: Production (at Standard
+    /// speed) added for every copy this player has already trained or bought.
+    /// Settler 30, Builder 4, Spy 75 (`Base/Assets/Gameplay/Data/Units.xml`).
+    #[serde(default)]
+    pub cost_progression_per_copy: f64,
+    /// `COST_PROGRESSION_GAME_PROGRESS` Param1: the cost at a complete tree
+    /// as a percentage of `cost`, reached linearly with game progress. Trader
+    /// 400 (`Units.xml`). Zero when the unit has no such progression.
+    #[serde(default)]
+    pub cost_progression_max_pct: f64,
     /// Gold paid every turn; formations apply their Civ VI 150%/200% factor.
     #[serde(default)]
     pub maintenance: f64,

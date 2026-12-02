@@ -3404,9 +3404,8 @@ impl Game {
         if !self.district_sites(cid, Name::new(district)).contains(&pos) {
             return false;
         }
-        let cost = self
-            .game_speed
-            .scale(self.district_cost_for_placement(pid, district, false));
+        let cost =
+            self.scaled_production_cost(self.district_cost_for_placement(pid, district, false));
         let spec = &self.rules.districts[district];
         let preserve_feature = self.players[pid].civ == "Vietnam" && spec.specialty;
         let tile = self.map.tiles.get_mut(&pos).unwrap();

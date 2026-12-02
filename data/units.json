@@ -2,18 +2,21 @@
   "settler": {
     "class": "civilian",
     "cost": 80,
+    "cost_progression_per_copy": 30,
     "moves": 2,
     "sight": 3
   },
   "builder": {
     "class": "civilian",
     "cost": 50,
+    "cost_progression_per_copy": 4,
     "moves": 2,
     "charges": 3
   },
   "spy": {
     "class": "espionage",
     "cost": 225,
+    "cost_progression_per_copy": 75,
     "maintenance": 4,
     "moves": 1,
     "sight": 3,
@@ -439,6 +442,7 @@
   "trader": {
     "class": "civilian",
     "cost": 40,
+    "cost_progression_max_pct": 400,
     "moves": 2,
     "civic": "foreign_trade",
     "sight": 2

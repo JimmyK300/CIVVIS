@@ -21,7 +21,27 @@ use crate::shared_sort::SharedSort;
 
 impl Game {
     pub fn item_cost(&self, item: &Item) -> f64 {
-        self.game_speed.scale(self.base_item_cost(item))
+        let standard = self.base_item_cost(item);
+        if matches!(item, Item::Repair { .. }) {
+            // No log row prices a repair; keep the unrounded share.
+            return self.game_speed.scale(standard);
+        }
+        self.scaled_production_cost(standard)
+    }
+
+    /// A Standard-speed Production cost at this game's speed, truncated to a
+    /// whole number as the game does. Every "Production Needed" in a real
+    /// Online game's `City_BuildQueue.csv` is an integer: Granary 65 -> 32,
+    /// Slinger 35 -> 17 (also in the base-rules Online capture
+    /// `data/fixtures/player_transfer/isolated_movement_20260910.jsonl`),
+    /// Trader 40 x 1.09 -> 21. See `tests/owner_game_costs.rs`.
+    pub(crate) fn scaled_production_cost(&self, standard: f64) -> f64 {
+        let scaled = self.game_speed.scale(standard);
+        if scaled.is_finite() {
+            (scaled + 1e-9).floor()
+        } else {
+            scaled
+        }
     }
 
     pub(in crate::game) fn base_item_cost(&self, item: &Item) -> f64 {
@@ -62,30 +82,37 @@ impl Game {
     pub fn item_cost_for(&self, pid: usize, item: &Item) -> f64 {
         let standard = self.base_item_cost(item);
         match item {
-            Item::Unit { unit } if unit == "settler" => self.game_speed.scale(
-                standard
-                    + 30.0
-                        * self.players[pid]
-                            .counters
-                            .get("trained:settler")
-                            .copied()
-                            .unwrap_or(0) as f64,
-            ),
-            Item::Unit { unit } if unit == "builder" => self.game_speed.scale(
-                standard
-                    + 4.0
-                        * self.players[pid]
-                            .counters
-                            .get("trained:builder")
-                            .copied()
-                            .unwrap_or(0) as f64,
-            ),
+            Item::Unit { unit }
+                if self.rules.units[unit].cost_progression_per_copy > 0.0
+                    || self.rules.units[unit].cost_progression_max_pct > 0.0 =>
+            {
+                let spec = &self.rules.units[unit];
+                let mut standard = standard;
+                if spec.cost_progression_per_copy > 0.0 {
+                    // COST_PROGRESSION_PREVIOUS_COPIES: every copy this
+                    // player trained or bought (`trained:<unit>` counts both).
+                    let key: std::borrow::Cow<str> = match unit.as_str() {
+                        "settler" => "trained:settler".into(),
+                        "builder" => "trained:builder".into(),
+                        other => format!("trained:{other}").into(),
+                    };
+                    let copies = self.players[pid].counters.get(&key).copied().unwrap_or(0) as f64;
+                    standard += spec.cost_progression_per_copy * copies;
+                }
+                if spec.cost_progression_max_pct > 0.0 {
+                    // COST_PROGRESSION_GAME_PROGRESS, as for projects below.
+                    standard *= 1.0
+                        + (spec.cost_progression_max_pct / 100.0 - 1.0)
+                            * self.game_progress_ratio(pid);
+                }
+                self.scaled_production_cost(standard)
+            }
             Item::Project { project } => {
                 // `GameOptions::ai_space_project_cost_pct`: 1 unless set.
                 let standard = standard * self.space_project_cost_scale(pid, project.as_str());
                 let maximum = self.rules.projects[project].cost_progression_max_pct;
                 if maximum <= 0.0 {
-                    self.game_speed.scale(standard)
+                    self.scaled_production_cost(standard)
                 } else {
                     // GAME_PROGRESS linearly interpolates from the base to
                     // Param1 percent of base; 1500 therefore caps at 15x.
@@ -176,8 +203,7 @@ impl Game {
                 }
             }
             return self
-                .game_speed
-                .scale(self.district_cost_for_placement(pid, district, false));
+                .scaled_production_cost(self.district_cost_for_placement(pid, district, false));
         }
         if let Item::Building { building } = item {
             let spec = &self.rules.buildings[building];
