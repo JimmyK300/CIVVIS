@@ -104,3 +104,39 @@ fn adjacency_cards_are_a_truncated_percentage_per_district() {
     assert_eq!(base_np3, 2.0 * base3);
     assert!((base_np_city3 - base_city3 - base3).abs() < 0.05);
 }
+
+/// Rule 2i (P5.4): AI handicap = Value + Extra x (index - 2), Warlord the
+/// compiled base; Deity (index 7) is +40 % Science/Culture/Faith, +100 %
+/// Production/Gold (city bucket, never Food), +4 combat, +50 % XP, 5 + 5
+/// boosts per new era. The owner's logs: every Deity AI's pop-1 capital
+/// logs 10 Gold at T2 against the human's bare Palace 5 (+80 % would give 9).
+#[test]
+fn deity_ai_bonuses_follow_the_warlord_based_ladder() {
+    let mut options = GameOptions::new(2, 30, 18, 6_161, 300, 0);
+    options.speed = "online".to_string();
+    options.barbarians = false;
+    options.difficulty = "deity".to_string();
+    let mut g = Game::new_with(options);
+    let d = &g.rules.difficulties["deity"];
+    assert_eq!((d.ai_yield_pct.science, d.ai_yield_pct.culture, d.ai_yield_pct.faith), (40.0, 40.0, 40.0));
+    assert_eq!((d.ai_yield_pct.production, d.ai_yield_pct.gold, d.ai_yield_pct.food), (100.0, 100.0, 0.0));
+    assert_eq!((d.ai_combat_strength, d.ai_xp_pct, d.ai_era_boosts), (4.0, 50.0, 5));
+    // An AI capital at population 1: its Gold doubles against the same city
+    // at Prince (no yield handicap in the data), Science x 1.4.
+    let capital = |difficulty: &str| {
+        let mut options = GameOptions::new(2, 30, 18, 6_161, 300, 0);
+        options.speed = "online".to_string();
+        options.barbarians = false;
+        options.difficulty = difficulty.to_string();
+        let mut g = Game::new_with(options);
+        let spot = sites(&g, 1)[0];
+        let cid = g.place_city(1, spot, None);
+        assert!(!g.is_human_seat(1));
+        g.city_yields_model(cid)
+    };
+    let (prince, deity) = (capital("prince"), capital("deity"));
+    assert!(prince.gold >= 5.0);
+    assert!((deity.gold - 2.0 * prince.gold).abs() < 0.01, "Gold {} -> {}", prince.gold, deity.gold);
+    assert!((deity.science - prince.science * 1.4).abs() < 0.02, "Science {} -> {}", prince.science, deity.science);
+    let _ = &mut g;
+}
