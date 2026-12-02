@@ -655,10 +655,16 @@ impl Game {
         // queue that emptied without seating anybody has displaced nothing.
         // Testing the queue instead cost the world its Congress for a full
         // thirty turns over an emergency that never happened.
+        // Read from the game binary (binary_rules.md P5.6): a counter runs
+        // from the game start and resets at each scheduled session; a session
+        // is called once the world era is Medieval or later and the counter
+        // has reached ScaleByType(30, SCALING_HALF) (Online 20). The owner's
+        // log: T51 (the Medieval start), special T61, then T71 = 51 + 20.
         if self.congress.is_none()
             && self.world_era >= 2
-            && self.turn.is_multiple_of(self.standard_duration(30))
+            && self.turn >= self.congress_last_regular + self.standard_duration(30)
         {
+            self.congress_last_regular = self.turn;
             self.convene_congress();
         }
     }

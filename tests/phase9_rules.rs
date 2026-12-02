@@ -186,3 +186,28 @@ fn governors_establish_in_500_over_strength_turns_at_every_speed() {
         }
     }
 }
+
+/// Rule 2j (P5.6): a scheduled World Congress is called once the world era
+/// is Medieval or later and ScaleByType(30, SCALING_HALF) turns (Online 20)
+/// have passed since the last scheduled one (a counter from the game start).
+/// The owner's log: T51 at the Medieval start, then T71.
+#[test]
+fn world_congress_meets_at_the_medieval_start_then_every_twenty_turns_online() {
+    let mut g = game(false);
+    let last = g.players.len() - 1;
+    g.world_era = 2;
+    g.turn = 50;
+    g.world_era_since = 50;
+    g.world_era_countdown_end = None;
+    let mut convened = vec![];
+    for _ in 0..22 {
+        g.current = last;
+        g.apply(last, &civvis::game::Action::EndTurn).unwrap();
+        if g.congress.is_some() {
+            convened.push(g.turn);
+            g.congress = None; // resolve at once; only the schedule is under test
+        }
+    }
+    assert_eq!(g.congress_last_regular, 71);
+    assert_eq!(convened, vec![51, 71], "Online: the Medieval start, then 20 turns later");
+}

@@ -8472,6 +8472,9 @@ pub struct Game {
     pub next_deal_id: u32,
     pub congress: Option<CongressSession>,
     pub active_congress_effects: Vec<CongressEffect>,
+    /// The turn the last scheduled World Congress session was called (0 at
+    /// the start): the binary's per-game counter resets there (P5.6).
+    pub congress_last_regular: u32,
     /// The scored competition CIVVIS is running itself, if any. Off unless
     /// `native_competitions` is set. See [`Competition`].
     #[serde(default)]
@@ -8880,6 +8883,8 @@ struct GameSer {
     #[serde(default)]
     active_congress_effects: Vec<CongressEffect>,
     #[serde(default)]
+    congress_last_regular: u32,
+    #[serde(default)]
     host_competitions: Vec<HostCompetition>,
     #[serde(default)]
     competition: Option<Competition>,
@@ -9031,6 +9036,7 @@ impl From<GameSer> for Game {
             next_deal_id: s.next_deal_id,
             congress: s.congress,
             active_congress_effects: s.active_congress_effects,
+            congress_last_regular: s.congress_last_regular,
             competition: s.competition,
             competition_lockout_until: s.competition_lockout_until,
             native_competitions: s.native_competitions,
@@ -9393,6 +9399,7 @@ impl From<Game> for GameSer {
             next_deal_id: g.next_deal_id,
             congress: g.congress,
             active_congress_effects: g.active_congress_effects,
+            congress_last_regular: g.congress_last_regular,
             host_competitions: Arc::unwrap_or_clone(host.host_competitions),
             competition: g.competition,
             competition_lockout_until: g.competition_lockout_until,
@@ -9854,6 +9861,7 @@ impl Game {
             next_deal_id: 1,
             congress: None,
             active_congress_effects: Vec::new(),
+            congress_last_regular: 0,
             competition: None,
             competition_lockout_until: BTreeMap::new(),
             native_competitions: false,
