@@ -2148,6 +2148,10 @@ impl Game {
         let _amenity_memo = self.query_memo();
         let city = &self.cities[&cid];
         let mut ys = Yields::default();
+        if let Some(bonus) = self.amani_trade_city_bonus(city) {
+            ys.food += bonus.food;
+            ys.production += bonus.production;
+        }
         let mut center = self.workable_tile_yields(city.pos);
         center.food = center.food.max(2.0);
         center.production = center.production.max(1.0);
@@ -3004,6 +3008,26 @@ impl Game {
         let percent = percent.max(-100.0);
         let bonus = (base * 256.0 * percent / 100.0 + 1e-9 * percent.signum()).trunc() / 256.0;
         base + bonus
+    }
+
+    /// BBG's Amani city bonus for `city` (see
+    /// `EngineRules::amani_trade_city_yields`): its owner's Amani is
+    /// established in a city-state and the city runs a route to it.
+    fn amani_trade_city_bonus(&self, city: &City) -> Option<crate::rules::FoodProduction> {
+        let bonus = self.rules.engine_rules.amani_trade_city_yields.as_ref()?;
+        let amani_city = self.established_governor_city(city.owner, "amani")?;
+        let minor = self.cities.get(&amani_city)?.owner;
+        if !self.players[minor].is_minor || self.players[minor].is_barbarian {
+            return None;
+        }
+        self.routes
+            .iter()
+            .any(|route| {
+                route.origin == city.id
+                    && route.owner == city.owner
+                    && self.cities.get(&route.dest).is_some_and(|dest| dest.owner == minor)
+            })
+            .then_some(*bonus)
     }
 
     pub(super) fn forget_observed_palaces(&mut self, old: usize, new: usize) {

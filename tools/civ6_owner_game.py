@@ -608,13 +608,23 @@ def civvis_promotion(civ6: str) -> str:
 
 def script_governors(saved: list[dict], cities: list[dict], human: int = HUMAN) -> list[dict]:
     """A decoded save's governors (`civ6_save_map.governors`) as owner_replay
-    --state entries: the human's governors assigned to the human's cities.
-    Governors in a city-state (Amani) are left out: the loader has no
-    city-states."""
+    --state entries: the human's governors assigned to the human's cities,
+    and Amani in a city-state's city (seated there when a route to that
+    city-state places its city; BBG pays her route bonus from it)."""
     plot = {c["id"]: (c["x"], c["y"]) for c in cities if c["owner"] == human}
+    foreign = {(c["owner"], c["id"]): (c["x"], c["y"]) for c in cities if c["owner"] != human}
     out = []
     for g in saved:
-        if g["owner"] != human or g["city_owner"] != human or g["city_id"] not in plot:
+        if g["owner"] != human:
+            continue
+        if g["city_owner"] != human:
+            at = foreign.get((g["city_owner"], g["city_id"]))
+            if g["governor"] == "GOVERNOR_THE_AMBASSADOR" and at and g["governor"] in GOVERNOR_NAMES:
+                out.append({"governor": GOVERNOR_NAMES[g["governor"]], "city": list(at),
+                            "established": g["established"],
+                            "promotions": [civvis_promotion(p) for p in g["promotions"]]})
+            continue
+        if g["city_id"] not in plot:
             continue
         if g["governor"] not in GOVERNOR_NAMES:
             continue

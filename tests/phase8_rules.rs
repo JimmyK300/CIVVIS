@@ -393,3 +393,42 @@ fn the_expedition_arrives_after_25_light_years_at_online_and_records_its_turn() 
     assert_eq!(g.players[0].exoplanet_distance, 25.0);
     assert_eq!(t, 42, "turns 41 and 42 each add 2");
 }
+
+/// BBG (overlay and switch): with the player's Amani established in a
+/// city-state, a city of that player running a trade route to it gains +2
+/// Food and +2 Production as a city yield, once per city (BBG
+/// `sql/XP2/Governors.sql`, set by `scripts/bbg_script.lua`). g4b's
+/// Lugdunum and Antium logged +2 the turn after their routes to Amani's
+/// city-state started, outside the trade log. Off in base rules.
+#[test]
+fn bbg_amani_pays_cities_trading_with_her_city_state() {
+    let gain = |bbg: bool, amani: bool| {
+        let mut g = game();
+        if bbg {
+            let (rules, _) = civvis::mods::load(&[std::path::PathBuf::from("mods/bbg-7.5.1-min")]).expect("overlay loads");
+            g.rules = std::sync::Arc::new(rules);
+        }
+        for civic in ["code_of_laws", "foreign_trade"] {
+            g.players[0].civics.insert(Name::new(civic));
+        }
+        let spots = sites(&g, 2);
+        let origin = g.place_city(0, spots[0], None);
+        let minor = g.load_saved_city_state("Samarkand", 0, 1, 1, 0).unwrap();
+        let dest = g.place_city(minor, spots[1], None);
+        if amani {
+            g.load_saved_governor(0, "amani", dest, &[], true).unwrap();
+        }
+        let (x, y) = civvis::hex::axial_to_offset(spots[0].0, spots[0].1);
+        let trader = civvis::owner_replay::place_unit(&mut g, "trader", 0, x, y);
+        g.apply(0, &civvis::game::Action::TradeRoute { unit: trader, city: dest }).expect("route starts");
+        let y = g.city_yields_model(origin);
+        (y.food, y.production)
+    };
+    let (f1, p1) = gain(true, true);
+    let (f0, p0) = gain(true, false);
+    assert_eq!(f1 - f0, 2.0);
+    assert!((p1 - p0 - 2.0).abs() < 0.02, "+2 before the city's percentage bucket: {p0} -> {p1}");
+    let (bf1, _) = gain(false, true);
+    let (bf0, _) = gain(false, false);
+    assert_eq!(bf1, bf0, "base rules: no Amani city bonus");
+}

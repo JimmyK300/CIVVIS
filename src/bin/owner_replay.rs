@@ -520,7 +520,13 @@ fn main() {
             game.turn = turn;
         }
         for g in &script.governors {
-            let Some(cid) = city_at(&game, g.city.0, g.city.1) else {
+            // Amani sits in a city-state's city, placed above when a route
+            // runs there.
+            let anywhere = || {
+                let pos = civvis::hex::offset_to_axial(g.city.0, g.city.1);
+                game.cities.iter().find(|(_, c)| c.pos == pos).map(|(id, _)| *id)
+            };
+            let Some(cid) = city_at(&game, g.city.0, g.city.1).or_else(anywhere) else {
                 loaded.push(json!({"governor": g.governor, "city": g.city, "error": "no city of ours there"}));
                 continue;
             };

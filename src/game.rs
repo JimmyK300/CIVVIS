@@ -13310,7 +13310,7 @@ impl Game {
         self.established_governor_at(pid, governor).is_some()
     }
 
-    fn established_governor_city(&self, pid: usize, governor: &str) -> Option<u32> {
+    pub(crate) fn established_governor_city(&self, pid: usize, governor: &str) -> Option<u32> {
         self.established_governor_at(pid, governor)
     }
 

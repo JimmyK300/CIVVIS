@@ -57,6 +57,9 @@ ENGINE_RULES = {
                       "source": "BBG sql/Base/base.sql:370-371, 384-386; cache Happinesses"},
     "amenities_for_free": {"value": 1, "source": "BBG sql/Base/base.sql:132 (CITY_AMENITIES_FOR_FREE; "
                                                  "base GS Expansion2_GlobalParameters.xml:46 sets 0)"},
+    "amani_trade_city_yields": {"food": 2, "production": 2,
+                                "source": "BBG sql/XP2/Governors.sql (CS_AMANI_GIVES_2_FOOD/PROD_MODIFIER_BBG); "
+                                          "scripts/bbg_script.lua Amani_RecalculateCity"},
 }
 
 

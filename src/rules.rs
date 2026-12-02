@@ -1853,6 +1853,13 @@ pub struct EngineRules {
     /// `CITY_AMENITIES_FOR_FREE`: citizens that need no Amenity before the
     /// one-per-two rule (base GS sets 0; BBG sets 1).
     pub amenities_for_free: Option<RuleValue>,
+    /// BBG's Amani: while a player's Amani is established in a city-state,
+    /// each of that player's cities with a trade route to it gains this
+    /// Food and Production as a flat city yield, once per city however many
+    /// routes (BBG `sql/XP2/Governors.sql`, CS_AMANI_GIVES_2_*_MODIFIER_BBG
+    /// on plot properties set by `scripts/bbg_script.lua`
+    /// Amani_RecalculateCity). Not part of the route, so not in the trade log.
+    pub amani_trade_city_yields: Option<FoodProduction>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
