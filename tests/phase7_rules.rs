@@ -134,3 +134,21 @@ fn bbg_caravansaries_pay_production_on_international_routes() {
     }
 }
 
+/// A wonder the save shows is loaded on its plot even when the decoded map
+/// already carries it there (the ordinary completion then refuses: the
+/// wonder counts as built), and loading it twice changes nothing.
+#[test]
+fn saved_wonders_stand_on_their_saved_plots() {
+    let mut g = game(true);
+    let (a, _) = sites(&g);
+    let cid = g.place_city(0, a, None);
+    let plot = plot_next_to(&mut g, cid, &[]);
+    g.map.tiles.get_mut(&plot).unwrap().wonder = Some(Name::new("temple_artemis"));
+    let wonder = Item::Wonder { wonder: Name::new("temple_artemis"), pos: plot };
+    let mut ordinary = g.clone();
+    assert!(!ordinary.complete_item_now(0, cid, &wonder));
+    assert!(g.complete_saved_item(0, cid, &wonder));
+    assert_eq!(g.cities[&cid].wonders.get(&Name::new("temple_artemis")), Some(&plot));
+    assert!(g.complete_saved_item(0, cid, &wonder), "a second load is a no-op");
+}
+

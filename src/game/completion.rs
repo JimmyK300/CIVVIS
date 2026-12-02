@@ -268,6 +268,9 @@ impl Game {
     /// within three tiles and free of another district. Everything else
     /// completes as [`Self::complete_item_now`].
     pub fn complete_saved_item(&mut self, pid: usize, cid: u32, item: &Item) -> bool {
+        if let Item::Wonder { wonder, pos } = item {
+            return self.complete_saved_wonder(pid, cid, wonder, *pos);
+        }
         let Item::District { district, pos } = item else {
             return self.complete_item(pid, cid, item);
         };
@@ -284,6 +287,38 @@ impl Game {
         let ok = self.complete_item(pid, cid, item);
         self.host_district_sites = previous;
         ok
+    }
+
+    /// A wonder the save shows standing on `pos` in city `cid`. The save is
+    /// authoritative: today's site rules are not asked (a decoded map can
+    /// already carry the wonder on its plot, and a site can stop qualifying
+    /// after the wonder was placed). The plot must be one of the city's,
+    /// within three tiles, without a district, and no other city may hold
+    /// the wonder. Loading the same wonder twice is a no-op that succeeds.
+    fn complete_saved_wonder(&mut self, pid: usize, cid: u32, wonder: &Name, pos: Pos) -> bool {
+        let city = &self.cities[&cid];
+        if city.wonders.get(wonder) == Some(&pos) {
+            return true;
+        }
+        if self.cities.values().any(|other| other.wonders.contains_key(wonder)) {
+            return false;
+        }
+        let Some(tile) = self.map.tiles.get(&pos) else {
+            return false;
+        };
+        let foreign = tile.wonder.is_some_and(|standing| standing != *wonder);
+        if !city.owned_tiles.contains(&pos) || pos == city.pos || self.wdist(pos, city.pos) > 3 || tile.district.is_some() || foreign {
+            return false;
+        }
+        let spec = self.rules.wonders[wonder].clone();
+        let tile = self.map.tiles.get_mut(&pos).unwrap();
+        tile.wonder = Some(*wonder);
+        tile.improvement = None;
+        tile.pillaged = false;
+        tile.feature = None;
+        self.cities.get_mut(&cid).unwrap().wonders.insert(*wonder, pos);
+        self.apply_wonder_completion_effects(pid, cid, wonder, pos, &spec);
+        true
     }
 
     pub(super) fn complete_item(&mut self, pid: usize, cid: u32, item: &Item) -> bool {
