@@ -1823,6 +1823,89 @@ pub struct Rules {
     /// It walked every Great Person in the ruleset comparing class names,
     /// several times a turn per seat; the classes are fixed at load.
     pub great_people_by_kind: SpecMap<Vec<Name>>,
+    /// Rules a mod switches on that CIVVIS holds as code, not data: the
+    /// `engine_rules` object of a mod's `mod.json`. All off in the shipped
+    /// ruleset, so base Gathering Storm is the default.
+    pub engine_rules: EngineRules,
+}
+
+/// Engine-coded rule changes a mod can switch on (`mod.json` → `engine_rules`).
+///
+/// Every field is off (`None`) unless a loaded mod sets it. Written for the
+/// Better Balanced Game 7.5.1 overlay (`mods/bbg-7.5.1-min`); each field names
+/// the BBG source it stands for. Unknown keys (`source`, notes) are ignored.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct EngineRules {
+    /// BBCC "legacy / maximum yields": the city centre's food and production
+    /// are topped up to these cut-offs after the 2 Food / 1 Production floor.
+    pub bbcc_city_centre: Option<CityCentreMinimum>,
+    /// Trajan's free cheapest building waits for this civic.
+    pub trajan_free_building_from: Option<CivicGate>,
+    /// Under-built district discount, percent.
+    pub district_underbuilt_discount_pct: Option<DistrictDiscountPct>,
+    /// `TECH_COST_PERCENT_CHANGE_AFTER_GAME_ERA` (technologies only).
+    pub tech_cost_pct_after_world_era: Option<RuleValue>,
+    /// `NORMAL_AGE_THRESHOLD` base (Dark Age line) before speed scaling.
+    pub dark_age_threshold_base: Option<RuleValue>,
+    /// `Happinesses` yield/growth percentages and the Displeased floor.
+    pub amenity_bands: Option<AmenityBands>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct RuleValue {
+    pub value: f64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct CivicGate {
+    pub civic: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct DistrictDiscountPct {
+    pub specialty: f64,
+    pub government_plaza: f64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct FoodProduction {
+    pub food: f64,
+    pub production: f64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct CityCentreMinimum {
+    /// Cut-offs on flat land (BBG: 3 Food, 1 Production).
+    pub flat: FoodProduction,
+    /// Cut-offs on hills (BBG: 2 Food, 2 Production).
+    pub hills: FoodProduction,
+    /// BBCC setting 1: only the original capital gets the top-up.
+    pub capital_only: bool,
+}
+
+/// Non-food yield and growth percentages per amenity band.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct AmenityBands {
+    /// Happy (+3, +4) non-food yield percent (BBG 8, base 10).
+    pub happy_pct: f64,
+    /// Ecstatic (+5 and up) non-food yield percent (BBG 16, base 20).
+    pub ecstatic_pct: f64,
+    /// Happy growth percent (BBG 8, base 10).
+    pub happy_growth_pct: f64,
+    /// Ecstatic growth percent (BBG 16, base 20).
+    pub ecstatic_growth_pct: f64,
+    /// Lowest surplus still Displeased (BBG -3, base -2).
+    pub displeased_floor: i64,
+    /// Unrest (below Displeased, down to -6) non-food yield percent
+    /// (BBG cache: -30).
+    pub unrest_pct: f64,
 }
 
 /// What a district adjacency key (`DistrictSpec::adjacency`) counts among
@@ -3050,6 +3133,11 @@ impl Rules {
             district_adjacency_counts: SpecMap::default(),
             unit_replacements: SpecMap::default(),
             great_people_by_kind: SpecMap::default(),
+            engine_rules: match files.remove("engine_rules") {
+                Some(value) => serde_json::from_value(value)
+                    .map_err(|error| format!("mod.json engine_rules: {error}"))?,
+                None => EngineRules::default(),
+            },
         };
         let effects: TreeEffectsData = take(&mut files, "tree_effects")?;
         for (node, values) in effects.techs {

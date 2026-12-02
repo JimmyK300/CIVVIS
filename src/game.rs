@@ -1332,7 +1332,15 @@ impl Game {
     }
     pub fn tech_cost(&self, technology: &str) -> f64 {
         let spec = &self.rules.techs[technology];
-        self.game_speed.scale(spec.cost) * self.era_cost_factor(spec.era)
+        let mut factor = self.era_cost_factor(spec.era);
+        // BBG 7.5.1 raises TECH_COST_PERCENT_CHANGE_AFTER_GAME_ERA to +30
+        // (`sql/Base/base.sql:314`); the CIVIC_ parameter stays +20.
+        if let Some(after) = &self.rules.engine_rules.tech_cost_pct_after_world_era {
+            if spec.era > self.world_era {
+                factor = 1.0 + after.value / 100.0;
+            }
+        }
+        self.game_speed.scale(spec.cost) * factor
     }
 
     pub fn civic_cost(&self, civic: &str) -> f64 {
@@ -9917,7 +9925,7 @@ impl Game {
             // Era thresholds are locked at the start of the era from the city
             // count at that moment (0 cities at Turn 1 before founding).
             player.normal_age_threshold =
-                Self::normal_age_threshold_for_speed(g.game_speed, g.world_era, 0, 0, 0);
+                Self::normal_age_threshold_with_base(g.game_speed, g.dark_age_base(), g.world_era, 0, 0, 0);
             player.golden_age_threshold =
                 Self::golden_age_threshold_for_speed(g.game_speed, g.world_era, 0, 0, 0);
             g.players.push(player);
@@ -13903,8 +13911,31 @@ impl Game {
         past_dark: i64,
         past_golden: i64,
     ) -> i64 {
-        let base = (14 * speed.slight_percent() as i64) / 100;
+        Self::normal_age_threshold_with_base(speed, 14, era, cities, past_dark, past_golden)
+    }
+
+    /// [`Self::normal_age_threshold_for_speed`] with another
+    /// `DARK_AGE_SCORE_BASE_THRESHOLD` (BBG 7.5.1 sets 18,
+    /// `sql/XP1/Other_XP1_or_XP2.sql:364`).
+    pub fn normal_age_threshold_with_base(
+        speed: GameSpeed,
+        dark_base: i64,
+        era: usize,
+        cities: i64,
+        past_dark: i64,
+        past_golden: i64,
+    ) -> i64 {
+        let base = (dark_base * speed.slight_percent() as i64) / 100;
         base + if era == 0 { -3 } else { 0 } + cities - 5 * past_dark + 5 * past_golden
+    }
+
+    /// The Dark Age base this ruleset uses: 14, or a mod's `engine_rules`.
+    pub fn dark_age_base(&self) -> i64 {
+        self.rules
+            .engine_rules
+            .dark_age_threshold_base
+            .as_ref()
+            .map_or(14, |rule| rule.value as i64)
     }
 
     /// Era minimum and maximum turn bounds for `speed`: `ERA_MINIMUM_TURNS`
@@ -13982,14 +14013,16 @@ impl Game {
                 self.grant_random_boosts(pid, era_boosts, false);
             }
         }
+        let dark_base = self.dark_age_base();
         for pid in majors.iter().copied() {
             let cities = self.player_city_ids(pid).len().max(1) as i64;
             let player = &mut self.players[pid];
             let normal = if player.normal_age_threshold > 0 {
                 player.normal_age_threshold
             } else {
-                Self::normal_age_threshold_for_speed(
+                Self::normal_age_threshold_with_base(
                     self.game_speed,
+                    dark_base,
                     previous_world_era,
                     cities,
                     player.past_dark_ages,
@@ -14035,8 +14068,9 @@ impl Game {
                 "golden" | "heroic" => player.past_golden_ages += 1,
                 _ => {}
             }
-            player.normal_age_threshold = Self::normal_age_threshold_for_speed(
+            player.normal_age_threshold = Self::normal_age_threshold_with_base(
                 self.game_speed,
+                dark_base,
                 era,
                 cities,
                 player.past_dark_ages,

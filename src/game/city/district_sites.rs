@@ -627,13 +627,20 @@ impl Game {
         {
             return 0.0;
         }
-        if matches!(
-            target_family.as_str(),
-            "government_plaza" | "diplomatic_quarter"
-        ) {
-            0.25
+        self.district_underbuilt_discount_rate(target_family.as_str())
+    }
+
+    /// The under-built discount for a district family, as a fraction. Base GS
+    /// `CostProgressionParam1`: 40 for specialty districts, 25 for the
+    /// Government Plaza / Diplomatic Quarter. BBG 7.5.1 compiles to 35 / 20
+    /// (the owner's rules cache, `Districts`), switched on by a mod's
+    /// `engine_rules.district_underbuilt_discount_pct`.
+    pub fn district_underbuilt_discount_rate(&self, family: &str) -> f64 {
+        let bbg = self.rules.engine_rules.district_underbuilt_discount_pct.as_ref();
+        if matches!(family, "government_plaza" | "diplomatic_quarter") {
+            bbg.map_or(0.25, |pct| pct.government_plaza / 100.0)
         } else {
-            0.40
+            bbg.map_or(0.40, |pct| pct.specialty / 100.0)
         }
     }
 

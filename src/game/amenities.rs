@@ -661,7 +661,48 @@ impl Game {
     }
 
     pub(super) fn amenity_yield_mult(&self, city: &City) -> f64 {
-        Self::amenity_yield_mult_for(self.city_amenity_surplus(city))
+        let surplus = self.city_amenity_surplus(city);
+        match &self.rules.engine_rules.amenity_bands {
+            Some(bands) => Self::amenity_yield_mult_in(bands, surplus),
+            None => Self::amenity_yield_mult_for(surplus),
+        }
+    }
+
+    /// Non-food yield multiplier under a mod's amenity bands (BBG 7.5.1:
+    /// Happy +8%, Ecstatic +16%, `sql/Base/base.sql:370-371`; Displeased
+    /// from -3, Unrest -4..-6 at -30%, `:384-386` and the compiled cache).
+    pub fn amenity_yield_mult_in(bands: &crate::rules::AmenityBands, surplus: i64) -> f64 {
+        if surplus >= 5 {
+            1.0 + bands.ecstatic_pct / 100.0
+        } else if surplus >= 3 {
+            1.0 + bands.happy_pct / 100.0
+        } else if surplus >= 0 {
+            1.0
+        } else if surplus >= bands.displeased_floor {
+            0.90
+        } else if surplus >= -6 {
+            1.0 + bands.unrest_pct / 100.0
+        } else {
+            0.60
+        }
+    }
+
+    /// Growth multiplier for an amenity surplus under this ruleset.
+    pub(super) fn amenity_growth_mult_rules(&self, surplus: i64) -> f64 {
+        let Some(bands) = &self.rules.engine_rules.amenity_bands else {
+            return Self::amenity_growth_mult(surplus);
+        };
+        if surplus >= 5 {
+            1.0 + bands.ecstatic_growth_pct / 100.0
+        } else if surplus >= 3 {
+            1.0 + bands.happy_growth_pct / 100.0
+        } else if surplus >= 0 {
+            1.0
+        } else if surplus >= bands.displeased_floor {
+            0.85
+        } else {
+            0.0
+        }
     }
 
     /// Final Gathering Storm satisfaction bands after the December 2020

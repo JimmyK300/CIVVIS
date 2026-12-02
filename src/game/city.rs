@@ -2048,6 +2048,7 @@ impl Game {
         let mut center = self.modeled_tile_yields(city.pos);
         center.food = center.food.max(2.0);
         center.production = center.production.max(1.0);
+        self.bbcc_city_centre_top_up(city, &mut center);
         let plan = self.city_citizen_plan(cid);
         let tiles = plan
             .worked_tiles
@@ -2128,6 +2129,7 @@ impl Game {
         let mut center = self.workable_tile_yields(city.pos);
         center.food = center.food.max(2.0);
         center.production = center.production.max(1.0);
+        self.bbcc_city_centre_top_up(city, &mut center);
         ys.add(center);
         let citizen_plan = self.city_citizen_plan_weighted(cid, weights);
         let employed = citizen_plan.worked_tiles.len() + citizen_plan.specialists.len();
@@ -2979,6 +2981,34 @@ impl Game {
     /// after that city is captured it moves to another owned city. City-states
     /// likewise have a Palace even though their city is not an original
     /// capital for Domination Victory purposes.
+    /// BBG's city-centre rule in its "legacy / maximum yields" mode
+    /// (`scripts/bbg_script.lua`, `OnBCYCityBuiltLegacy`): after the 2 Food /
+    /// 1 Production floor, the centre's Food and Production are topped up to
+    /// the cut-offs, 3 / 1 on flat land and 2 / 2 on hills. Off unless a mod
+    /// sets `engine_rules.bbcc_city_centre`; with `capital_only` (BBCC setting
+    /// 1) only the original capital gets it.
+    ///
+    /// BBG attaches the top-up once, from the plot as founded; this reads the
+    /// centre as it is now, which is the same while the plot's own yields are
+    /// unchanged (no removed feature, no newly revealed resource).
+    pub(crate) fn bbcc_city_centre_top_up(&self, city: &City, center: &mut Yields) {
+        let Some(rule) = &self.rules.engine_rules.bbcc_city_centre else {
+            return;
+        };
+        if rule.capital_only && !(city.is_capital && city.original_owner == city.owner) {
+            return;
+        }
+        let Some(tile) = self.map.get(city.pos) else {
+            return;
+        };
+        if self.rules.is_water(tile) || tile.terrain == crate::name!("mountain") {
+            return;
+        }
+        let cut = if tile.hills { rule.hills } else { rule.flat };
+        center.food = center.food.max(cut.food);
+        center.production = center.production.max(cut.production);
+    }
+
     pub(crate) fn city_has_palace(&self, city: &City) -> bool {
         if let Some(&has_palace) = self.observed_city_palaces.get(&city.id) {
             return has_palace;

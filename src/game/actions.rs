@@ -1394,6 +1394,46 @@ impl Game {
     /// that reads spacing or owned territory is evaluated against an empty world —
     /// which made CIVVIS's settle ranking recommend plots two tiles from the real
     /// capital, illegal at Civilization VI's own `CITY_MIN_RANGE` of 3.
+    /// Whether Trajan's free building is granted now. Base GS: from
+    /// founding. BBG 7.5.1 gates `TRAIT_ADJUST_NON_CAPITAL_FREE_CHEAPEST_BUILDING`
+    /// on Early Empire (`sql/Base/Rome.sql:5`); the modifier has no capital
+    /// exclusion, so the capital waits too.
+    pub(crate) fn trajan_gate_open(&self, pid: usize) -> bool {
+        match &self.rules.engine_rules.trajan_free_building_from {
+            Some(gate) => self.players[pid].civics.contains(&Name::new(&gate.civic)),
+            None => true,
+        }
+    }
+
+    /// When the gating civic completes, every city of a Trajan player that
+    /// lacks the Monument receives it (a player-wide modifier applies to the
+    /// cities it already has).
+    pub(crate) fn grant_gated_trajan_buildings(&mut self, pid: usize, civic: &str) {
+        let gated = self
+            .rules
+            .engine_rules
+            .trajan_free_building_from
+            .as_ref()
+            .is_some_and(|gate| gate.civic == civic);
+        if !gated || !self.has_ability(pid, "trajans_column") {
+            return;
+        }
+        let era = self.world_era;
+        let ids: Vec<u32> = self
+            .cities
+            .values()
+            .filter(|city| city.owner == pid)
+            .map(|city| city.id)
+            .collect();
+        for cid in ids {
+            let city = self.cities.get_mut(&cid).unwrap();
+            if !city.buildings.contains(&crate::name!("monument")) {
+                city.buildings.push(crate::name!("monument"));
+                city.building_eras.insert(crate::name!("monument"), era);
+            }
+        }
+    }
+
     pub fn place_city(&mut self, pid: usize, pos: Pos, name: Option<String>) -> u32 {
         self.found_city_for(pid, pos, name)
     }
@@ -1504,7 +1544,7 @@ impl Game {
                 }
             }
         }
-        if self.has_ability(pid, "trajans_column") && !is_minor {
+        if self.has_ability(pid, "trajans_column") && !is_minor && self.trajan_gate_open(pid) {
             city.buildings.push(crate::name!("monument")); // Trajan's Column
             city.building_eras
                 .insert(crate::name!("monument"), self.world_era);

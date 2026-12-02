@@ -46,10 +46,15 @@ ENGINE_RULES = {
                                          "source": "cache Districts.CostProgressionParam1"},
     "tech_cost_pct_after_world_era": {"value": 30, "source": "BBG sql/Base/base.sql:314"},
     "dark_age_threshold_base": {"value": 18, "source": "BBG sql/XP1/Other_XP1_or_XP2.sql:364"},
-    "bbcc_city_centre": {"mode": "capital only, maximum yields (inferred from the owner's games)",
+    "bbcc_city_centre": {"capital_only": True,
+                         "mode": "legacy / maximum yields, capital only (BBCC setting 1): inferred from the "
+                                 "owner's games (decoded worked tiles), lobby setting unconfirmed",
                          "flat": {"food": 3, "production": 1}, "hills": {"food": 2, "production": 2},
                          "source": "BBG scripts/bbg_script.lua OnBCYCityBuiltLegacy; sql/bbcc"},
     "trajan_free_building_from": {"civic": "early_empire", "source": "BBG sql/Base/Rome.sql:5"},
+    "amenity_bands": {"happy_pct": 8, "ecstatic_pct": 16, "happy_growth_pct": 8, "ecstatic_growth_pct": 16,
+                      "displeased_floor": -3, "unrest_pct": -30,
+                      "source": "BBG sql/Base/base.sql:370-371, 384-386; cache Happinesses"},
 }
 
 

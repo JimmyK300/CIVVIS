@@ -149,6 +149,9 @@ impl Game {
         if !technology && first && node == "early_empire" {
             self.reconcile_closed_border_units(None);
         }
+        if !technology && first {
+            self.grant_gated_trajan_buildings(pid, node);
+        }
         if first {
             self.note_era_first_tree_node(pid, technology, node);
         }

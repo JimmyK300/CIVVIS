@@ -129,6 +129,17 @@ fn apply(values: &mut BTreeMap<String, Value>, path: &Path) -> Result<ModInfo, S
         if let Some(description) = parsed["description"].as_str() {
             info.description = description.to_string();
         }
+        // Rules CIVVIS holds as code (`Rules::engine_rules`): switched on by
+        // loading the mod, merged like an overlay so a later mod can change
+        // or remove one (`null`).
+        if let Some(engine) = parsed.get("engine_rules").filter(|value| value.is_object()) {
+            let base = values
+                .entry("engine_rules".to_string())
+                .or_insert_with(|| Value::Object(Default::default()));
+            merge(base, engine.clone())
+                .map_err(|error| format!("{} engine_rules: {error}", manifest.display()))?;
+            info.files.push("engine_rules".to_string());
+        }
     }
 
     // Anything named like a ruleset file is an overlay; anything else in the

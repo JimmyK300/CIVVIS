@@ -14,7 +14,17 @@
   "DISTRICT_WATER_ENTERTAINMENT_COMPLEX"
  ],
  "engine_rules": {
+  "amenity_bands": {
+   "displeased_floor": -3,
+   "ecstatic_growth_pct": 16,
+   "ecstatic_pct": 16,
+   "happy_growth_pct": 8,
+   "happy_pct": 8,
+   "source": "BBG sql/Base/base.sql:370-371, 384-386; cache Happinesses",
+   "unrest_pct": -30
+  },
   "bbcc_city_centre": {
+   "capital_only": true,
    "flat": {
     "food": 3,
     "production": 1
@@ -23,7 +33,7 @@
     "food": 2,
     "production": 2
    },
-   "mode": "capital only, maximum yields (inferred from the owner's games)",
+   "mode": "legacy / maximum yields, capital only (BBCC setting 1): inferred from the owner's games (decoded worked tiles), lobby setting unconfirmed",
    "source": "BBG scripts/bbg_script.lua OnBCYCityBuiltLegacy; sql/bbcc"
   },
   "dark_age_threshold_base": {
