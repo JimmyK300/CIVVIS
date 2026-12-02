@@ -798,15 +798,30 @@ impl Game {
                 {
                     percent += 50.0 * self.highest_active_alliance_level(pid) as f64;
                 }
-                let scale = percent / 100.0;
-                let bonus = Yields {
-                    food: adj.food * scale,
-                    production: adj.production * scale,
-                    gold: adj.gold * scale,
-                    science: adj.science * scale,
-                    culture: adj.culture * scale,
-                    faith: adj.faith * scale,
-                };
+                // Read from the game binary (binary_rules.md P3.3, FR P5.1): the
+                // cards are EFFECT_ADJUST_DISTRICT_YIELD_MODIFIER, a per-district
+                // percentage on ONE yield, applied to that district's whole-number
+                // adjacency plus its flat district yield of that yield, truncated:
+                // y = trunc((100 + pct) × y / 100). Not the city's shared bucket.
+                // The bonus is booked here, as the part above adjacency + flat.
+                let mut bonus = Yields::default();
+                if percent != 0.0 {
+                    let flat = spec.yields;
+                    let carded = |a: f64, f: f64| -> f64 {
+                        let y = a + f;
+                        ((100.0 + percent) * y / 100.0 + 1e-9).floor().max(0.0) - y
+                    };
+                    match family.as_str() {
+                        "campus" => bonus.science = carded(adj.science, flat.science),
+                        "holy_site" => bonus.faith = carded(adj.faith, flat.faith),
+                        "commercial_hub" | "harbor" => bonus.gold = carded(adj.gold, flat.gold),
+                        "theater_square" => bonus.culture = carded(adj.culture, flat.culture),
+                        "industrial_zone" => {
+                            bonus.production = carded(adj.production, flat.production)
+                        }
+                        _ => {}
+                    }
+                }
                 adj.add(bonus);
                 if let Some(detail) = detail.as_mut() {
                     if bonus != Yields::default() {

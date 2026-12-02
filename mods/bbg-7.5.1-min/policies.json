@@ -10,6 +10,24 @@
    "industrial_zone_city_production": 2
   }
  },
+ "natural_philosophy": {
+  "effects": {
+   "campus_adjacency_pct": 50,
+   "campus_city_science": 1
+  }
+ },
+ "naval_infrastructure": {
+  "effects": {
+   "harbor_adjacency_pct": 50,
+   "harbor_city_gold": 2
+  }
+ },
+ "town_charters": {
+  "effects": {
+   "commercial_hub_adjacency_pct": 50,
+   "commercial_hub_city_gold": 2
+  }
+ },
  "triangular_trade": {
   "effects": {
    "international_trade_production": 1

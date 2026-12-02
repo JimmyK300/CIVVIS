@@ -1,0 +1,106 @@
+//! Phase 9: rules read from the game's compiled gameplay library
+//! (binary_rules.md passes 3-5, kept beside the owner's game logs, not in
+//! this repo), each pinned with numbers from that report or from the owner's
+//! Online logs. One test per rule. BBG values stay in the overlay and switch.
+
+use civvis::game::{Game, GameOptions, Item};
+use civvis::name::Name;
+
+fn game(bbg: bool) -> Game {
+    let mut options = GameOptions::new(2, 30, 18, 6_161, 300, 0);
+    options.speed = "online".to_string();
+    options.barbarians = false;
+    let mut g = Game::new_with(options);
+    if bbg {
+        let (rules, _) = civvis::mods::load(&[std::path::PathBuf::from("mods/bbg-7.5.1-min")])
+            .expect("overlay loads");
+        g.rules = std::sync::Arc::new(rules);
+    }
+    g.turn = 40;
+    g
+}
+
+/// `n` clear land sites at least 5 apart, away from units.
+fn sites(g: &Game, n: usize) -> Vec<civvis::Pos> {
+    let mut out: Vec<civvis::Pos> = Vec::new();
+    let mut keys: Vec<_> = g.map.tiles.keys().copied().collect();
+    keys.sort();
+    for p in keys {
+        let t = &g.map.tiles[&p];
+        let clear = t.owner_city.is_none()
+            && matches!(t.terrain.as_str(), "plains" | "grassland")
+            && t.feature.is_none()
+            && !g.units.values().any(|u| u.pos == p);
+        if clear && out.iter().all(|q| g.wdist(*q, p) >= 5) {
+            out.push(p);
+            if out.len() == n {
+                break;
+            }
+        }
+    }
+    assert_eq!(out.len(), n, "map has room");
+    out
+}
+
+/// A Campus two tiles from a fresh city with `mountains` of its other
+/// neighbours turned to mountains, and the given cards in force: the
+/// Campus's Science and the city's Science.
+fn campus_with(bbg: bool, mountains: usize, cards: &[&str]) -> (f64, f64) {
+    let mut g = game(bbg);
+    let spot = sites(&g, 1)[0];
+    let cid = g.place_city(0, spot, None);
+    let center = g.cities[&cid].pos;
+    let pos = *g.cities[&cid]
+        .owned_tiles
+        .iter()
+        .filter(|p| **p != center && g.wdist(**p, center) == 1)
+        .min()
+        .unwrap();
+    let mut turned = 0;
+    for n in g.nbrs(pos) {
+        if n == center {
+            continue;
+        }
+        if let Some(t) = g.map.tiles.get_mut(&n) {
+            // Every other neighbour plain grassland: nothing else pays.
+            t.terrain = Name::new(if turned < mountains { "mountain" } else { "grassland" });
+            t.feature = None;
+            t.resource = None;
+            t.improvement = None;
+            t.wonder = None;
+            if turned < mountains {
+                turned += 1;
+            }
+        }
+    }
+    assert_eq!(turned, mountains);
+    for c in cards {
+        g.players[0].policies.insert(Name::new(c));
+    }
+    assert!(g.complete_saved_item(0, cid, &Item::District { district: Name::new("campus"), pos }));
+    (g.district_yields(Name::new("campus"), pos).science, g.city_yields_model(cid).science)
+}
+
+/// Rule 2b (P3.3, FR P5.1): adjacency rows are floored one by one (already so),
+/// then an adjacency card is a per-district percentage on that district's
+/// adjacency + flat yield of the card's yield, truncated to a whole number,
+/// before the city's shared bucket. BBG 7.5.1 Natural Philosophy is +50 %
+/// (`NATURALPHILOSOPHY_DISTRICTSCIENCE` Amount 50) plus +1 Science in every
+/// city with a Campus (`BBG_NATURAL_PHILOSOPHY_FLAT_SCIENCE`); the report's
+/// examples: +3 gives trunc(4.5) = 4, +5 gives trunc(7.5) = 7.
+#[test]
+fn adjacency_cards_are_a_truncated_percentage_per_district() {
+    // Mountains + the city centre next door (a district: 0.5, floored alone).
+    let (plain3, city3) = campus_with(true, 3, &[]);
+    assert_eq!(plain3, 3.0, "3 mountains, the centre's half point floored away");
+    let (np3, np_city3) = campus_with(true, 3, &["natural_philosophy"]);
+    assert_eq!(np3, 4.0, "BBG +50 %: trunc(1.5 x 3)");
+    assert!((np_city3 - city3 - 2.0).abs() < 0.05, "+1 Campus adjacency, +1 flat city Science: {city3} -> {np_city3}");
+    let (np5, _) = campus_with(true, 5, &["natural_philosophy"]);
+    assert_eq!(np5, 7.0, "trunc(1.5 x 5)");
+    // Base rules keep the doubling card and no flat row.
+    let (base3, base_city3) = campus_with(false, 3, &[]);
+    let (base_np3, base_np_city3) = campus_with(false, 3, &["natural_philosophy"]);
+    assert_eq!(base_np3, 2.0 * base3);
+    assert!((base_np_city3 - base_city3 - base3).abs() < 0.05);
+}

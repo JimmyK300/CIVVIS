@@ -2290,6 +2290,19 @@ impl Game {
             ys.production +=
                 self.policy_effect(city.owner, crate::name!("industrial_zone_city_production"));
         }
+        // BBG's other three adjacency cards carry the same flat city row
+        // (BBG_NATURAL_PHILOSOPHY_FLAT_SCIENCE +1 Science with a Campus,
+        // BBG_TOWNCHARTERS_FLAT_GOLD +2 Gold with a Commercial Hub,
+        // BBG_NAVAL_INFRASTRUCTURE_FLAT_GOLD +2 Gold with a Harbor; rules DB).
+        if self.city_has_active_district_family(city, crate::name!("campus")) {
+            ys.science += self.policy_effect(city.owner, crate::name!("campus_city_science"));
+        }
+        if self.city_has_active_district_family(city, crate::name!("commercial_hub")) {
+            ys.gold += self.policy_effect(city.owner, crate::name!("commercial_hub_city_gold"));
+        }
+        if self.city_has_active_district_family(city, crate::name!("harbor")) {
+            ys.gold += self.policy_effect(city.owner, crate::name!("harbor_city_gold"));
+        }
         // A civilization whose signature ability is a flat yield in every city
         // pays it here, once per city, alongside the policy that does the same.
         ys.food += self.civ_effect(city.owner, crate::name!("city_food"));
