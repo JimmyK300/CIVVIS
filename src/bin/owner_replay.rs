@@ -219,6 +219,47 @@ struct TurnScript {
     /// (`TECH_*` / `CIVIC_*`): finished at the end of this turn in the real game.
     #[serde(default)]
     completes: Vec<String>,
+    /// Phase 12 (`--save-units`): units the next save has that the owner did
+    /// not produce this turn (decoded from the saves by
+    /// `phase12/scripts/unitinfer.py`): bought, upgraded or granted.
+    #[serde(default)]
+    units_new: Vec<NewUnit>,
+    /// Units of ours the next save no longer has that the replay does not
+    /// consume itself (killed or disbanded): Civ 6 unit types.
+    #[serde(default)]
+    units_gone: Vec<String>,
+    /// Phase 12 (`--gp-effects`): Great People the owner activated this turn
+    /// (Game_GreatPeople.csv "Great Person Activated"), CIVVIS id and the
+    /// plot (the unit's last plot that turn, from AStar_GC.log or the save).
+    #[serde(default)]
+    gp_activations: Vec<GpActivation>,
+}
+
+#[derive(Deserialize, Clone)]
+struct GpActivation {
+    id: String,
+    at: (i32, i32),
+}
+
+/// A unit created during the turn that no production row explains.
+#[derive(Deserialize, Clone)]
+struct NewUnit {
+    /// Civ 6 type, `UNIT_BUILDER`.
+    #[serde(rename = "type")]
+    kind: String,
+    /// "purchase", "upgrade" or "grant".
+    how: String,
+    /// The owner's city it came from (purchase, grant), offset plot.
+    city: (i32, i32),
+    /// Where the next save has it.
+    #[serde(default)]
+    at: Option<(i32, i32)>,
+    /// purchase: "gold" or "faith".
+    #[serde(default)]
+    currency: Option<String>,
+    /// upgrade: the Civ 6 type upgraded from.
+    #[serde(default)]
+    from: Option<String>,
 }
 
 /// A purchase made during the turn (inferred from the saves and logs by
@@ -767,6 +808,159 @@ fn apply_purchases(game: &mut Game, sync: &mut Sync, list: &[Purchase], events: 
     spent
 }
 
+fn civvis_unit(game: &Game, civ6: &str) -> Option<String> {
+    civvis::mirror::civvis_node_name(&game.rules.units, civ6, "UNIT_")
+}
+
+/// Phase 12 `--save-units`: the units the save shows bought, upgraded or
+/// granted during this turn, created with the engine's own rules and price.
+/// A purchase goes through `Action::Buy` (the engine's price, its era-score
+/// moments); when the engine refuses (short of gold in the replay), the unit
+/// is completed as a saved item and the engine's quote is deducted, tagged.
+/// An upgrade goes through `Action::UpgradeUnit` on a replay unit of the
+/// type upgraded from; strategic material or gold the replay lacks is
+/// supplied for the upgrade and tagged. A grant is placed free. Returns
+/// (gold spent, units created).
+fn apply_new_units(game: &mut Game, sync: &mut Sync, list: &[NewUnit], events: &mut Vec<Value>) -> (f64, usize) {
+    let mut spent = 0.0;
+    let mut made = 0;
+    for nu in list {
+        let Some(unit) = civvis_unit(game, &nu.kind) else {
+            events.push(json!({"units_new": nu.kind, "error": "unit not in rules"}));
+            continue;
+        };
+        match nu.how.as_str() {
+            "purchase" => {
+                let Some(cid) = city_at(game, nu.city.0, nu.city.1) else {
+                    events.push(json!({"units_new": unit, "how": "purchase", "city": nu.city, "error": "no city"}));
+                    continue;
+                };
+                let currency = nu.currency.clone().unwrap_or_else(|| "gold".into());
+                let action = Action::Buy { city: cid, unit: Name::new(&unit), formation: 0, currency: currency.clone() };
+                let quote = game.purchase_quote(0, &action).unwrap_or(0.0);
+                let (g0, f0) = (game.players[0].gold, game.players[0].faith);
+                match game.apply(0, &action) {
+                    Ok(_) => {
+                        let paid = (g0 - game.players[0].gold) + (f0 - game.players[0].faith);
+                        if currency == "gold" {
+                            spent += g0 - game.players[0].gold;
+                        }
+                        made += 1;
+                        sync.count("unit_bought");
+                        events.push(json!({"units_new": unit, "how": "purchase", "currency": currency, "ok": true, "paid": paid, "quote": quote}));
+                    }
+                    Err(e) => {
+                        // The engine's permission checks refused (a tech or a
+                        // land-unit slot the replay lacks): the price is P3.1's
+                        // arithmetic on the unit's production cost, 4x (gold)
+                        // or 2x (faith), rounded down to a multiple of 5.
+                        let it = Item::Unit { unit: Name::new(&unit) };
+                        let quote = if quote > 0.0 {
+                            quote
+                        } else {
+                            let base = game.item_cost_for(0, &it) * if currency == "faith" { 2.0 } else { 4.0 };
+                            base.trunc() - base.trunc().rem_euclid(5.0)
+                        };
+                        let ok = game.complete_saved_item(0, cid, &it);
+                        if !ok {
+                            let (x, y) = nu.city;
+                            place_unit(game, &unit, 0, x, y);
+                        }
+                        if currency == "faith" {
+                            game.players[0].faith -= quote;
+                        } else {
+                            game.players[0].gold -= quote;
+                            spent += quote;
+                        }
+                        made += 1;
+                        sync.count("unit_bought_forced");
+                        events.push(json!({"units_new": unit, "how": "purchase", "currency": currency, "forced": true,
+                                           "completed_as_saved_item": ok, "paid": quote, "engine_refused": format!("{e:?}")}));
+                    }
+                }
+            }
+            "upgrade" => {
+                let from = nu.from.as_deref().and_then(|f| civvis_unit(game, f)).unwrap_or_default();
+                let at = nu.at.unwrap_or(nu.city);
+                let apos = civvis::hex::offset_to_axial(at.0, at.1);
+                let mut cands: Vec<(i32, u32)> = game
+                    .units
+                    .iter()
+                    .filter(|(_, u)| u.owner == 0 && u.kind.as_str() == from)
+                    .map(|(id, u)| (game.wdist(u.pos, apos), *id))
+                    .collect();
+                cands.sort();
+                let (uid, supplied) = match cands.first() {
+                    Some(&(_, id)) => (id, false),
+                    None => (place_unit(game, &from, 0, at.0, at.1), true),
+                };
+                teleport_unit(game, uid, at.0, at.1);
+                if let Some(u) = game.units.get_mut(&uid) {
+                    u.acted = false;
+                    if u.moves_left <= 0.0 {
+                        u.moves_left = 1.0;
+                    }
+                }
+                let quote = game.unit_gold_upgrade_detail(0, uid);
+                let mut supplied_iron = 0.0;
+                let mut supplied_gold = 0.0;
+                if let Some(res) = game.rules.units.get(unit.as_str()).and_then(|s| s.requires_resource) {
+                    let need = game.unit_upgrade_resource_price(0, uid, Name::new(&unit)).unwrap_or(0.0);
+                    let held = game.strategic_stockpile(0, res);
+                    if held + 1e-9 < need {
+                        supplied_iron = need - held;
+                        game.players[0].strategic_resources.insert(res, need);
+                    }
+                }
+                let price = game
+                    .unit_upgrade_price_in_formation(0, Name::new(&from), Name::new(&unit), 0)
+                    .map(|(g, _)| g)
+                    .unwrap_or(0.0);
+                if game.players[0].gold + 1e-9 < price {
+                    supplied_gold = price - game.players[0].gold;
+                    game.players[0].gold = price;
+                }
+                let g0 = game.players[0].gold;
+                let r = game.apply(0, &Action::UpgradeUnit { unit: uid });
+                let mut paid = g0 - game.players[0].gold;
+                game.players[0].gold -= supplied_gold;
+                let mut forced = false;
+                if r.is_err() {
+                    // The replay lacks the successor's tech (or the engine
+                    // refuses otherwise): the old unit goes, the new one is
+                    // placed on its plot (its era-score moments fire), and
+                    // the engine's upgrade price is charged.
+                    if supplied_iron > 0.0 {
+                        if let Some(res) = game.rules.units.get(unit.as_str()).and_then(|s| s.requires_resource) {
+                            let held = game.strategic_stockpile(0, res);
+                            game.players[0].strategic_resources.insert(res, (held - supplied_iron).max(0.0));
+                        }
+                    }
+                    let _ = game.apply(0, &Action::DisbandUnit { unit: uid });
+                    place_unit(game, &unit, 0, at.0, at.1);
+                    game.players[0].gold -= price;
+                    paid = price;
+                    forced = true;
+                }
+                spent += paid;
+                made += 1;
+                sync.count(if r.is_ok() { "unit_upgraded" } else { "unit_upgrade_forced" });
+                events.push(json!({"units_new": unit, "how": "upgrade", "from": from, "ok": r.is_ok(), "forced": forced, "paid": paid,
+                                   "unit_supplied": supplied, "iron_supplied": supplied_iron, "gold_supplied": supplied_gold,
+                                   "detail": format!("{quote:?}"), "err": r.err().map(|e| format!("{e:?}"))}));
+            }
+            _ => {
+                let (x, y) = nu.city;
+                place_unit(game, &unit, 0, x, y);
+                made += 1;
+                sync.count("unit_granted");
+                events.push(json!({"units_new": unit, "how": nu.how, "city": nu.city}));
+            }
+        }
+    }
+    (spent, made)
+}
+
 /// One logged builder action on (x, y). Returns the action back when the
 /// engine refused it because the plot is not yet ours: the owner's order was
 /// carried out after the turn's border growth (owner game 6, T8: the mine on
@@ -1190,6 +1384,12 @@ fn main() {
     // moments come from the log and their effects from the log and the saves
     // (Gold and Faith lumps, plots, governors, trade slots).
     let gp_from_log = args.iter().any(|a| a == "--gp-from-log");
+    // --save-units (phase 12): units bought, upgraded or granted as the saves
+    // show them (`units_new`), units lost (`units_gone`).
+    let save_units = args.iter().any(|a| a == "--save-units");
+    // --gp-effects (phase 12): activated Great People's effects on their turn and plot.
+    let gp_effects = args.iter().any(|a| a == "--gp-effects");
+    let save_roads = args.iter().any(|a| a == "--save-roads");
     let route_posts: Vec<(i32, i32, i32, i32, i64, i64)> = arg(&args, "--route-posts")
         .map(|p| serde_json::from_str(&std::fs::read_to_string(p).expect("read --route-posts")).expect("parse --route-posts"))
         .unwrap_or_default();
@@ -1203,6 +1403,24 @@ fn main() {
             let path = std::path::Path::new(dir).join(format!("map{t:02}.json"));
             if let Ok(text) = std::fs::read_to_string(&path) {
                 let decoded: DecodedMap = serde_json::from_str(&text).expect("parse --worked map");
+                if save_roads {
+                    // --save-roads (phase 12): every plot's road as the save
+                    // at this turn's start has it (route paths follow roads).
+                    let mut changed = 0;
+                    for plot in &decoded.plots {
+                        let pos = civvis::hex::offset_to_axial(plot.x, plot.y);
+                        let want = u8::from(plot.route.is_some());
+                        if let Some(t) = game.map.tiles.get(&pos) {
+                            if (t.road > 0) != (want > 0) {
+                                game.map.tiles.get_mut(&pos).unwrap().road = want;
+                                changed += 1;
+                            }
+                        }
+                    }
+                    if changed > 0 {
+                        events.push(json!({"sync": "roads_from_save", "changed": changed}));
+                    }
+                }
                 for d in decoded.cities.iter().filter(|c| c.owner == Some(0)) {
                     if let Some(cid) = city_at(&game, d.x, d.y) {
                         // --save-plots: the city holds the plots the save
@@ -1532,6 +1750,40 @@ fn main() {
         }
         for route in &ts.trade {
             let (ok, err, supplied) = start_route_to(&mut game, route, &sync.cs_seats);
+            // The new route's origin yields (city yields with and without it).
+            if ok {
+                if let Some(o) = city_at(&game, route.origin.0, route.origin.1) {
+                    let dpos = civvis::hex::offset_to_axial(route.dest.0, route.dest.1);
+                    if let Some(k) = game.routes.iter().rposition(|r| r.origin == o && game.cities.get(&r.dest).is_some_and(|c| c.pos == dpos)) {
+                        let with = game.city_yields_model(o);
+                        let r = game.routes.remove(k);
+                        let without = game.city_yields_model(o);
+                        game.routes.insert(k, r);
+                        let path: Vec<String> = game
+                            .route_cities_on_path(game.cities[&o].pos, dpos)
+                            .iter()
+                            .map(|c| game.cities[c].name.clone())
+                            .collect();
+                        let probe: Vec<(i32, i32, u8, String)> = [(20, 32), (20, 30), (19, 31), (45, 24), (45, 25)]
+                            .iter()
+                            .map(|&(x, y)| {
+                                let t = &game.map.tiles[&civvis::hex::offset_to_axial(x, y)];
+                                (x, y, t.road, t.terrain.as_str().to_string())
+                            })
+                            .collect();
+                        let walk: Vec<(i32, i32)> = game
+                            .route_tiles_on_path(game.cities[&o].pos, dpos)
+                            .iter()
+                            .map(|p| civvis::hex::axial_to_offset(p.0, p.1))
+                            .collect();
+                        events.push(json!({"route_yields": [route.origin, route.dest], "path_cities": path, "walk": walk, "walk_found": game.route_walk_found(game.cities[&o].pos, dpos),
+                            "probe": probe, "food": with.food - without.food,
+                            "production": with.production - without.production, "gold": with.gold - without.gold,
+                            "science": with.science - without.science, "culture": with.culture - without.culture,
+                            "faith": with.faith - without.faith}));
+                    }
+                }
+            }
             events.push(json!({"trade": [route.origin, route.dest], "ok": ok, "err": err,
                                "trader_supplied_by_log": supplied}));
         }
@@ -1571,6 +1823,26 @@ fn main() {
                     }
                 }
                 Err(why) => events.push(json!({"produce": p.item, "city": p.city, "error": why})),
+            }
+        }
+        if gp_effects {
+            for a in &ts.gp_activations {
+                let done = game.apply_activated_great_person(0, &a.id, civvis::hex::offset_to_axial(a.at.0, a.at.1));
+                sync.count("great_person_activated");
+                events.push(json!({"sync": "great_person_activated", "id": a.id, "at": a.at, "applied": done}));
+            }
+        }
+        if save_units && !ts.units_new.is_empty() {
+            let (spent, made) = apply_new_units(&mut game, &mut sync, &ts.units_new, &mut events);
+            events.push(json!({"units_new_spent": spent, "units_new_made": made, "gold_after": game.players[0].gold}));
+        }
+        if save_units {
+            for civ6 in &ts.units_gone {
+                let kind = civvis_unit(&game, civ6).unwrap_or_default();
+                let uid = game.units.iter().find(|(_, u)| u.owner == 0 && u.kind.as_str() == kind).map(|(id, _)| *id);
+                let ok = uid.is_some_and(|u| game.apply(0, &Action::DisbandUnit { unit: u }).is_ok());
+                sync.count(if ok { "unit_gone" } else { "unit_gone_not_found" });
+                events.push(json!({"units_gone": kind, "ok": ok}));
             }
         }
         if ts.lump_gold != 0.0 || ts.lump_faith != 0.0 {
