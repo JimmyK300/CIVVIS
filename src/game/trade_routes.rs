@@ -329,28 +329,18 @@ impl Game {
         }
     }
 
-    /// Lay a road of the given route level along a greedy shortest walk
+    /// Lay a road of the given route level along the route's walk
     /// between two cities (traders build roads as they go in Civ 6, and a
     /// later-era route upgrades whatever it passes over, never downgrades).
     fn build_road(&mut self, from: Pos, to: Pos, level: u8) {
-        let mut cur = from;
-        for _ in 0..40 {
-            if let Some(t) = self.map.tiles.get_mut(&cur) {
-                if !self.rules.terrains[t.terrain].water {
-                    t.road = t.road.max(level);
+        // Phase 12: the road follows the route's own path (`route_walk`), so
+        // a later route between the same cities sees the road it laid.
+        let walk = self.route_walk(from, to);
+        for cur in std::iter::once(from).chain(walk.iter().copied()) {
+            if let Some(t) = self.map.tiles.get(&cur) {
+                if !self.rules.terrains[t.terrain].water && t.road < level {
+                    self.map.tiles.get_mut(&cur).unwrap().road = level;
                 }
-            }
-            if cur == to {
-                break;
-            }
-            let next = self
-                .nbrs(cur)
-                .into_iter()
-                .filter(|n| self.rules.is_passable(&self.map.tiles[n]))
-                .min_by_key(|n| (self.wdist(*n, to), *n));
-            match next {
-                Some(n) if self.wdist(n, to) < self.wdist(cur, to) => cur = n,
-                _ => break,
             }
         }
     }
@@ -417,8 +407,83 @@ impl Game {
         walk
     }
 
-    /// `route_walk`, walked.
+    /// `route_walk`, walked (phase 12, FITTED to the owner's logged routes,
+    /// not read from the binary): a shortest land path in steps, and among
+    /// the shortest the one stepping on the most road tiles and cities, then
+    /// the smaller positions. The search stays within the ends' distance + 4.
+    /// Owner game 4b T21: Mediolanum -> Singapore logged 4 Gold, 3 + one
+    /// Roman post, i.e. through Rome on the save's road (17 steps either way;
+    /// a flat 18-step path exists, so terrain cost is not what decides); game
+    /// 6 T42 Arpinum -> Rome 2 Gold, through Setia. Falls back to the greedy
+    /// straight walk when no land path is found.
     pub(super) fn route_walk_uncached(&self, from: Pos, to: Pos) -> Vec<Pos> {
+        if let Some(walk) = self.route_walk_cheapest(from, to) {
+            return walk;
+        }
+        self.route_walk_greedy(from, to)
+    }
+
+    fn route_walk_cheapest(&self, from: Pos, to: Pos) -> Option<Vec<Pos>> {
+        use std::cmp::Reverse;
+        use std::collections::{BTreeMap, BinaryHeap};
+        let reach = self.wdist(from, to) + 4;
+        let land = |p: &Pos| {
+            self.map.tiles.get(p).is_some_and(|t| {
+                (*p == to || self.rules.is_passable(t)) && !self.rules.terrains[t.terrain].water
+            })
+        };
+        let step = |p: &Pos| -> i64 {
+            let t = &self.map.tiles[p];
+            let mut c = 1000;
+            if t.road > 0 {
+                c -= 10;
+            }
+            if self.city_at(*p).is_some() {
+                c -= 10;
+            }
+            c
+        };
+        let mut best: BTreeMap<Pos, i64> = BTreeMap::new();
+        let mut prev: BTreeMap<Pos, Pos> = BTreeMap::new();
+        let mut heap = BinaryHeap::new();
+        best.insert(from, 0);
+        heap.push(Reverse((0i64, from)));
+        while let Some(Reverse((d, p))) = heap.pop() {
+            if p == to {
+                break;
+            }
+            if best.get(&p).is_some_and(|b| *b < d) {
+                continue;
+            }
+            for n in self.nbrs(p) {
+                if !land(&n) || self.wdist(n, from) > reach || self.wdist(n, to) > reach {
+                    continue;
+                }
+                let nd = d + step(&n);
+                if best.get(&n).is_none_or(|b| nd < *b) {
+                    best.insert(n, nd);
+                    prev.insert(n, p);
+                    heap.push(Reverse((nd, n)));
+                }
+            }
+        }
+        if !prev.contains_key(&to) {
+            return None;
+        }
+        let mut walk = vec![to];
+        let mut cur = to;
+        while let Some(&p) = prev.get(&cur) {
+            if p == from {
+                break;
+            }
+            walk.push(p);
+            cur = p;
+        }
+        walk.reverse();
+        Some(walk)
+    }
+
+    fn route_walk_greedy(&self, from: Pos, to: Pos) -> Vec<Pos> {
         let mut current = from;
         let mut walk = Vec::new();
         for _ in 0..40 {
@@ -445,6 +510,21 @@ impl Game {
     /// uses: CIVVIS has no trader pathfinder, so this is the route as the crow
     /// flies over passable ground, which is what a Firaxis trader mostly does
     /// on land within range.
+    /// The cities a route from `from` to `to` passes (diagnostics, replays).
+    pub fn route_cities_on_path(&self, from: Pos, to: Pos) -> Vec<u32> {
+        self.route_path_cities(from, to)
+    }
+
+    /// The tiles a route from `from` to `to` steps on (diagnostics, replays).
+    pub fn route_tiles_on_path(&self, from: Pos, to: Pos) -> Vec<Pos> {
+        self.route_walk(from, to).to_vec()
+    }
+
+    /// Whether the shortest-path search found a land path (diagnostics).
+    pub fn route_walk_found(&self, from: Pos, to: Pos) -> bool {
+        self.route_walk_cheapest(from, to).is_some()
+    }
+
     fn route_path_cities(&self, from: Pos, to: Pos) -> Vec<u32> {
         let mut cities = Vec::new();
         for &current in self.route_walk(from, to).iter() {

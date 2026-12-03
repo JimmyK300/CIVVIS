@@ -1,5 +1,6 @@
 {
   "hypatia": {"name":"Hypatia","kind":"scientist","era":1,"cost":60,"effects":{"free_library":1,"libraries_science":1}},
+  "galileo_galilei": {"name":"Galileo Galilei","kind":"scientist","era":3,"cost":240,"effects":{"adjacent_mountain_science":250}},
   "isaac_newton": {"name":"Isaac Newton","kind":"scientist","era":3,"cost":240,"effects":{"free_library":1,"free_university":1,"universities_science":2}},
   "albert_einstein": {"name":"Albert Einstein","kind":"scientist","era":5,"cost":660,"effects":{"modern_atomic_tech_boosts":1,"research_labs_science":4}},
   "homer": {"name":"Homer","kind":"writer","era":1,"cost":60,"effects":{"great_work_writing":2}},
@@ -139,9 +140,11 @@
   "filippo_brunelleschi": {"name":"Filippo Brunelleschi","kind":"engineer","era":3,"cost":240,"charges":2,"effects":{"wonder_production":315}},
 
   "zhang_qian": {"name":"Zhang Qian","kind":"merchant","era":1,"cost":60,"effects":{"trade_capacity":1,"destination_foreign_trade_gold":2}},
-  "ibn_fadlan": {"name":"Ibn Fadlan","kind":"merchant","era":2,"cost":120,"effects":{"trade_capacity":1}},
+  "ibn_fadlan": {"name":"Ibn Fadlan","kind":"merchant","era":2,"cost":120,"effects":{"trade_capacity":1,"city_state_route_faith":2}},
   "piero_de_bardi": {"name":"Piero de' Bardi","kind":"merchant","era":2,"cost":120,"effects":{"gold":200},"modifiers":["greatperson_influence_tokens_small"]},
-  "raja_todar_mal": {"name":"Raja Todar Mal","kind":"merchant","era":3,"cost":240,"modifiers":["greatperson_influence_tokens_small"]},
+  "raja_todar_mal": {"name":"Raja Todar Mal","kind":"merchant","era":3,"cost":240,"effects":{"domestic_route_gold_per_specialty_district":1},"modifiers":["greatperson_influence_tokens_small"]},
+  "colaeus": {"name":"Colaeus","kind":"merchant","era":1,"cost":60,"effects":{"faith":100}},
+  "irene_of_athens": {"name":"Irene of Athens","kind":"merchant","era":2,"cost":120,"effects":{"governor_titles":1}},
   "zhou_daguan": {"name":"Zhou Daguan","kind":"merchant","era":3,"cost":240,"effects":{"envoys":3}},
   "john_jacob_astor": {"name":"John Jacob Astor","kind":"merchant","era":4,"cost":420,"effects":{"gold":500},"modifiers":["greatperson_influence_tokens_medium"]},
   "melitta_bentz": {"name":"Melitta Bentz","kind":"merchant","era":6,"cost":960,"effects":{"trade_capacity":1}},

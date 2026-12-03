@@ -929,13 +929,139 @@ impl Game {
         self.check_religious_victory();
     }
 
+    /// Effects of a Great Person the owner activated on `pos`, as a replay of
+    /// a real game applies them (phase 12): the activation turn and plot come
+    /// from the logs and saves, and only what the saves cannot show is
+    /// applied here. Instant Gold and Faith (`MODIFIER_PLAYER_GRANT_YIELD`)
+    /// are speed-scaled: owner game 6, Colaeus (100 Faith) activated T50 and
+    /// the Faith balance rose by exactly 50 beyond the turn's yield at
+    /// Online. Imhotep's wonder production (`GRANT_PRODUCTION_IN_CITY`,
+    /// KeepOverflow 0) is speed-scaled and capped at what the wonder on
+    /// `pos` still needs. Galileo's Science per adjacent mountain is not
+    /// speed-scaled (binary_rules.md P3.9, the adjacent-terrain grant).
+    /// Persistent route modifiers (Ibn Fadlan's Faith on city-state routes,
+    /// Raja Todar Mal's domestic Gold per specialty district, Zhang Qian's
+    /// foreign-route Gold in the city on `pos`) are recorded. Trade capacity,
+    /// plots, envoys and governor titles are left to the caller, which reads
+    /// them from the saves. Returns what was applied.
+    pub fn apply_activated_great_person(&mut self, pid: usize, id: &str, pos: Pos) -> Vec<String> {
+        let mut done = vec![];
+        let Some(spec) = self.rules.great_people.get(id).cloned() else {
+            return vec![format!("{id}: not in the roster")];
+        };
+        let speed = self.game_speed;
+        if let Some(amount) = spec.effects.get("gold") {
+            let v = speed.scale(*amount);
+            self.players[pid].gold += v;
+            done.push(format!("gold {v}"));
+        }
+        if let Some(amount) = spec.effects.get("faith") {
+            let v = speed.scale(*amount);
+            self.players[pid].faith += v;
+            done.push(format!("faith {v}"));
+        }
+        if let Some(amount) = spec.effects.get("adjacent_mountain_science") {
+            let n = crate::hex::neighbors(pos)
+                .iter()
+                .filter(|p| self.map.tiles.get(p).is_some_and(|t| t.terrain.as_str().ends_with("mountain") || t.terrain == "mountains"))
+                .count() as f64;
+            self.players[pid].research_progress += amount * n;
+            done.push(format!("science {} ({n} mountains)", amount * n));
+        }
+        if let Some(amount) = spec.effects.get("wonder_production") {
+            let target = self
+                .cities
+                .iter()
+                .filter(|(_, c)| c.owner == pid)
+                .find(|(_, c)| {
+                    matches!(c.queue.first(), Some(Item::Wonder { pos: wp, .. }) if *wp == pos)
+                        || c.wonders.values().any(|wp| *wp == pos)
+                        || c.owned_tiles.contains(&pos) && matches!(c.queue.first(), Some(Item::Wonder { .. }))
+                })
+                .map(|(id, _)| *id);
+            if let Some(cid) = target {
+                if let Some(Item::Wonder { wonder, .. }) = self.cities[&cid].queue.first().cloned() {
+                    let wonder_spec = &self.rules.wonders[wonder];
+                    let era = wonder_spec
+                        .tech
+                        .as_deref()
+                        .and_then(|t| self.rules.techs.get(t))
+                        .map(|t| t.era)
+                        .or_else(|| wonder_spec.civic.as_deref().and_then(|c| self.rules.civics.get(c)).map(|c| c.era))
+                        .unwrap_or(0);
+                    let mult = if era <= 1 {
+                        spec.effects.get("ancient_classical_wonder_multiplier").copied().unwrap_or(1.0)
+                    } else {
+                        1.0
+                    };
+                    let item = self.cities[&cid].queue[0].clone();
+                    let left = (self.item_cost_for(pid, &item) - self.cities[&cid].production).max(0.0);
+                    let v = speed.scale(amount * mult).min(left);
+                    self.cities.get_mut(&cid).unwrap().production += v;
+                    done.push(format!("wonder production {v} in {}", self.cities[&cid].name));
+                }
+            }
+        }
+        for (effect, counter) in [
+            ("city_state_route_faith", "great_person:city_state_route_faith"),
+            ("domestic_route_gold_per_specialty_district", "great_person:domestic_route_gold_per_specialty_district"),
+        ] {
+            if let Some(amount) = spec.effects.get(effect) {
+                *self.players[pid].counters.entry(counter.to_string()).or_insert(0) += amount.round() as i64;
+                done.push(format!("{effect} {amount}"));
+            }
+        }
+        if let Some(amount) = spec.effects.get("destination_foreign_trade_gold") {
+            let city = self
+                .cities
+                .iter()
+                .find(|(_, c)| c.owner == pid && (c.pos == pos || c.owned_tiles.contains(&pos)))
+                .map(|(id, _)| *id);
+            if let Some(cid) = city {
+                self.cities.get_mut(&cid).unwrap().great_person_foreign_route_gold += *amount;
+                done.push(format!("foreign route gold {amount} in {}", self.cities[&cid].name));
+            }
+        }
+        done
+    }
+
     pub(super) fn named_great_person_effect(
         &mut self,
         pid: usize,
         spec: &crate::rules::GreatPersonSpec,
     ) {
+        // Instant Gold and Faith are speed-scaled (`MODIFIER_PLAYER_GRANT_YIELD`;
+        // owner game 6: Colaeus's 100 Faith paid 50 at Online).
         if let Some(amount) = spec.effects.get("gold") {
-            self.players[pid].gold += *amount;
+            self.players[pid].gold += self.game_speed.scale(*amount);
+        }
+        if let Some(amount) = spec.effects.get("faith") {
+            self.players[pid].faith += self.game_speed.scale(*amount);
+        }
+        if let Some(amount) = spec.effects.get("adjacent_mountain_science") {
+            // Activated beside the city with the most adjacent mountains.
+            let best = self
+                .cities
+                .values()
+                .filter(|c| c.owner == pid)
+                .map(|c| {
+                    crate::hex::neighbors(c.pos)
+                        .iter()
+                        .filter(|p| self.map.tiles.get(p).is_some_and(|t| t.terrain.as_str().ends_with("mountain") || t.terrain == "mountains"))
+                        .count()
+                })
+                .max()
+                .unwrap_or(0) as f64;
+            self.players[pid].research_progress += amount * best;
+        }
+        for (effect, counter) in [
+            ("city_state_route_faith", "great_person:city_state_route_faith"),
+            ("domestic_route_gold_per_specialty_district", "great_person:domestic_route_gold_per_specialty_district"),
+            ("governor_titles", "district_governor_titles"),
+        ] {
+            if let Some(amount) = spec.effects.get(effect) {
+                *self.players[pid].counters.entry(counter.to_string()).or_insert(0) += amount.round() as i64;
+            }
         }
         if let Some(amount) = spec.effects.get("envoys") {
             self.players[pid].envoys_free += *amount as i64;

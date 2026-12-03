@@ -919,8 +919,13 @@ fn great_person_eras_offer_prices_and_patronage_follow_stock_rules() {
 fn every_effect_key_in_the_roster_is_read_by_the_engine() {
     // Read off `Game::named_great_person_effect`, `great_person_effect` and
     // `validate_great_person_activation` -- the three places a key is spent.
-    const READ_BY_THE_ENGINE: [&str; 34] = [
+    const READ_BY_THE_ENGINE: [&str; 39] = [
+        "adjacent_mountain_science",
         "ancient_classical_wonder_multiplier",
+        "city_state_route_faith",
+        "domestic_route_gold_per_specialty_district",
+        "faith",
+        "governor_titles",
         "annex_tile",
         "city_production",
         "destination_foreign_trade_gold",

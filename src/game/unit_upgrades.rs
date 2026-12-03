@@ -446,6 +446,12 @@ impl Game {
             format!("upgraded {} to {}", pretty(&from), pretty(&target)),
             Some(pos),
         );
+        // The game counts an upgrade as creating the new unit for the era
+        // score: owner game 6 T48 (Warrior -> Legion, UnitCommand 15) and game
+        // 4b T51 log MOMENT_UNIT_CREATED_FIRST_UNIQUE and the first unit
+        // requiring a strategic resource on the upgrade turn, with no Legion
+        // produced or bought (saves decoded, phase 12).
+        self.note_unit_created_moments(pid, &target);
         Ok(())
     }
 }

@@ -442,6 +442,20 @@ impl Game {
                         _ => {}
                     }
                 }
+                // Great People (phase 12): Ibn Fadlan's Faith on routes to
+                // city-states, Raja Todar Mal's domestic Gold per specialty
+                // district in the destination (rules database modifiers).
+                let counters = &self.players[city.owner].counters;
+                if !domestic && self.players[dc.owner].is_minor && !self.players[dc.owner].is_barbarian {
+                    rys.faith += counters.get("great_person:city_state_route_faith").copied().unwrap_or(0) as f64;
+                }
+                if domestic {
+                    rys.gold += counters
+                        .get("great_person:domestic_route_gold_per_specialty_district")
+                        .copied()
+                        .unwrap_or(0) as f64
+                        * self.city_specialty_district_count(dc) as f64;
+                }
                 if self.players[dc.owner].is_minor {
                     rys.gold +=
                         self.policy_effect(city.owner, crate::name!("city_state_route_gold"));

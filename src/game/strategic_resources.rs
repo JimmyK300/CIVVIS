@@ -54,6 +54,22 @@ impl Game {
                 }))
     }
 
+    /// A strategic source that accumulates: a connected tile (above), or an
+    /// unpillaged district standing on the resource. The game's per-turn
+    /// accumulation (binary_rules.md P6.3, 0x1804ab9d0 / FR 0x180320100)
+    /// counts a source as improved when it carries a matching unpillaged
+    /// improvement **or an unpillaged district**; owner game 6's second
+    /// Horses plot lies under Rome's Campus at (21,29). Only the
+    /// accumulation uses this (luxuries, monopolies and trade are unchanged).
+    #[inline]
+    pub(super) fn tile_extracts_strategic(&self, tile: &Tile, resource: Name, city_center: bool) -> bool {
+        self.tile_connects_resource(tile, resource, city_center)
+            || (tile.resource == Some(resource)
+                && !tile.pillaged
+                && tile.district.is_some()
+                && self.rules.resources.contains_name(resource))
+    }
+
     pub fn strategic_resource_rate(&self, pid: usize, res: &str) -> f64 {
         let modeled = self.modeled_strategic_resource_rate(pid, res);
         let adjustment = self
@@ -75,7 +91,7 @@ impl Game {
         for c in self.cities.values().filter(|c| c.owner == pid) {
             for pos in &c.owned_tiles {
                 let tile = &self.map.tiles[pos];
-                if self.tile_connects_resource(tile, resource, *pos == c.pos) {
+                if self.tile_extracts_strategic(tile, resource, *pos == c.pos) {
                     improved += 1.0;
                     if tile.improvement.is_some_and(|improvement| {
                         self.improvement_connects_resource(improvement, resource)
@@ -122,7 +138,7 @@ impl Game {
             .filter(|city| {
                 city.owned_tiles.iter().any(|position| {
                     let tile = &self.map.tiles[position];
-                    self.tile_connects_resource(tile, resource, *position == city.pos)
+                    self.tile_extracts_strategic(tile, resource, *position == city.pos)
                 })
             })
             .map(|city| {
