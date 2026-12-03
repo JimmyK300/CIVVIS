@@ -213,7 +213,7 @@ struct TurnScript {
 
 /// A purchase made during the turn (inferred from the saves and logs by
 /// `phase10/scripts/infer.py`; see its header).
-#[derive(Deserialize, Default)]
+#[derive(Deserialize, Default, Clone)]
 struct Purchase {
     /// "building" (bought), "free_building" (granted, no gold), "plot",
     /// "unit_spend" (units bought; the save does not say which).
@@ -1162,6 +1162,10 @@ fn main() {
     let defer_improvements = args.iter().any(|a| a == "--defer-improvements");
     let early_sync = args.iter().any(|a| a == "--early-sync");
     let save_plots = args.iter().any(|a| a == "--save-plots");
+    let free_buildings_early = args.iter().any(|a| a == "--free-buildings-early");
+    let route_posts: Vec<(i32, i32, i32, i32, i64, i64)> = arg(&args, "--route-posts")
+        .map(|p| serde_json::from_str(&std::fs::read_to_string(p).expect("read --route-posts")).expect("parse --route-posts"))
+        .unwrap_or_default();
     while game.turn <= turns {
         let t = game.turn;
         let ts = script.turns.get(&t).unwrap_or(&empty);
@@ -1275,6 +1279,16 @@ fn main() {
                     sync.count("age_forced");
                     events.push(json!({"sync": "age_forced", "age": age}));
                 }
+            }
+        }
+        // --free-buildings-early (ablation): buildings granted free during
+        // this turn (Trajan's Monuments with Early Empire) are put in before
+        // the start-of-turn snapshot, to test whether Player_Stats' row
+        // already carries them (owner game 6 T16 culture).
+        if free_buildings_early {
+            let free: Vec<Purchase> = ts.purchases.iter().filter(|p| p.kind == "free_building").cloned().collect();
+            if !free.is_empty() {
+                apply_purchases(&mut game, &mut sync, &free, &mut events);
             }
         }
         let start = snapshot(&game);
@@ -1431,6 +1445,28 @@ fn main() {
                 events.push(json!({"civic_default": c.as_str(), "ok": ok}));
             }
         }
+        // --route-posts FILE (ablation): [[ox, oy, dx, dy, own, foreign], ...]
+        // trading posts the real route path crosses, through the engine's
+        // observed-route hook (the path itself is not decoded from the saves).
+        for (ox, oy, dx, dy, own, foreign) in &route_posts {
+            let dpos = civvis::hex::offset_to_axial(*dx, *dy);
+            let dest = game.cities.iter().find(|(_, c)| c.pos == dpos).map(|(id, _)| *id);
+            if let (Some(o), Some(d)) = (city_at(&game, *ox, *oy), dest) {
+                if game.observed_route_posts.get(&(o, d)) != Some(&(*own, *foreign)) {
+                    std::sync::Arc::make_mut(&mut game.observed_route_posts).insert((o, d), (*own, *foreign));
+                    events.push(json!({"sync": "route_posts", "route": [[ox, oy], [dx, dy]], "own": own, "foreign": foreign}));
+                }
+            }
+        }
+        // Boosts first: a Eureka that completes a node mid-turn (engine rule)
+        // lands before the builder and production orders it unlocks.
+        for b in &ts.boosts {
+            let techs = b.starts_with("TECH_");
+            let name = tree_node(&game, b, techs);
+            let paid = game.grant_logged_boost(0, &name, techs);
+            sync.count(if paid { "boost_from_log" } else { "boost_already_paid" });
+            events.push(json!({"sync": "boost", "node": name, "paid": paid}));
+        }
         for route in &ts.trade {
             let (ok, err, supplied) = start_route_to(&mut game, route, &sync.cs_seats);
             events.push(json!({"trade": [route.origin, route.dest], "ok": ok, "err": err,
@@ -1473,13 +1509,6 @@ fn main() {
                 }
                 Err(why) => events.push(json!({"produce": p.item, "city": p.city, "error": why})),
             }
-        }
-        for b in &ts.boosts {
-            let techs = b.starts_with("TECH_");
-            let name = tree_node(&game, b, techs);
-            let paid = game.grant_logged_boost(0, &name, techs);
-            sync.count(if paid { "boost_from_log" } else { "boost_already_paid" });
-            events.push(json!({"sync": "boost", "node": name, "paid": paid}));
         }
         if ts.lump_gold != 0.0 || ts.lump_faith != 0.0 {
             game.players[0].gold += ts.lump_gold;

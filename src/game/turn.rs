@@ -161,8 +161,12 @@ impl Game {
         // Science, then civics, then the cities (read from the game binary,
         // see binary_rules.md P2.2): the player's research and civic
         // progress are paid from this turn's Science and Culture before any
-        // city runs its production, so a technology finished this turn
-        // already counts in every city's production this turn.
+        // city runs its production. What reaches a city's item is the
+        // production recorded at the turn's start (`City::turn_start_production`),
+        // so a technology finished in this step changes this turn's chops and
+        // costs but not the item's production yield. That interaction is
+        // untested against the logs: none of the 14 log cases behind the
+        // start-of-turn rule has a finished tech that changes production.
         let (turn_science, turn_culture) = self.turn_science_and_culture(pid, &turn_city_ids);
         self.spend_turn_science_and_culture(pid, turn_science, turn_culture, &turn_city_ids);
         for cid in turn_city_ids.iter().copied() {
