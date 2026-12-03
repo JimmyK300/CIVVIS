@@ -1792,20 +1792,12 @@ fn main() {
                             .iter()
                             .map(|c| game.cities[c].name.clone())
                             .collect();
-                        let probe: Vec<(i32, i32, u8, String)> = [(20, 32), (20, 30), (19, 31), (45, 24), (45, 25)]
-                            .iter()
-                            .map(|&(x, y)| {
-                                let t = &game.map.tiles[&civvis::hex::offset_to_axial(x, y)];
-                                (x, y, t.road, t.terrain.as_str().to_string())
-                            })
-                            .collect();
                         let walk: Vec<(i32, i32)> = game
                             .route_tiles_on_path(game.cities[&o].pos, dpos)
                             .iter()
                             .map(|p| civvis::hex::axial_to_offset(p.0, p.1))
                             .collect();
-                        events.push(json!({"route_yields": [route.origin, route.dest], "path_cities": path, "walk": walk, "walk_found": game.route_walk_found(game.cities[&o].pos, dpos),
-                            "probe": probe, "food": with.food - without.food,
+                        events.push(json!({"route_yields": [route.origin, route.dest], "path_cities": path, "walk": walk, "food": with.food - without.food,
                             "production": with.production - without.production, "gold": with.gold - without.gold,
                             "science": with.science - without.science, "culture": with.culture - without.culture,
                             "faith": with.faith - without.faith}));
