@@ -427,6 +427,11 @@ pub struct ImprovementSpec {
     pub resource_only: bool,
     #[serde(default)]
     pub requires_hills: bool,
+    /// Yields the improvement adds only on a plot that is not Hills (BBG's
+    /// `BBG_PLANTATION_PROD_FLAT_TILE`: +1 Production for a Plantation on flat
+    /// land, `REQUIREMENT_PLOT_IS_HILLS` inverted). Zero in base Gathering Storm.
+    #[serde(default)]
+    pub flat_yields: Yields,
     #[serde(default)]
     pub hills_or_resource: bool,
     /// The plot may be Hills, or qualify through a valid resource or feature.
@@ -3495,6 +3500,9 @@ impl Rules {
         }
         if let Some(i) = &t.improvement {
             ys.add(self.improvements[i].yields);
+            if !t.hills {
+                ys.add(self.improvements[i].flat_yields);
+            }
         }
         ys
     }
@@ -3527,6 +3535,9 @@ impl Rules {
         }
         if let Some(i) = &t.improvement {
             ys.add(self.improvements[i].yields);
+            if !t.hills {
+                ys.add(self.improvements[i].flat_yields);
+            }
         }
         ys
     }

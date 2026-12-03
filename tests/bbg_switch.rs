@@ -244,3 +244,24 @@ fn bbg_palace_gives_one_amenity() {
     assert_eq!(Rules::shipped().buildings["palace"].amenity, 2.0);
     assert_eq!(bbg_rules().buildings["palace"].amenity, 1.0);
 }
+
+/// BBG `BBG_PLANTATION_PROD_FLAT_TILE` (ImprovementModifiers of
+/// IMPROVEMENT_PLANTATION: +1 Production, subject set BBG_PLOT_IS_FLAT, an
+/// inverted REQUIREMENT_PLOT_IS_HILLS). Owner game g4b, one-turn check with
+/// the saves' state loaded: Mediolanum logs 5 / 7 / 9 production at T19 / T21
+/// / T24 working 1 / 2 / 3 flat plantations, where the engine gave 4 / 5 / 6.
+#[test]
+fn bbg_plantation_on_flat_land_gives_one_production() {
+    let base = Rules::shipped();
+    let bbg = bbg_rules();
+    let g = game("online");
+    let mut t = g.map.tiles.values().next().unwrap().clone();
+    t.terrain = Name::new("plains");
+    t.feature = None;
+    t.resource = Some(Name::new("incense"));
+    t.improvement = Some(Name::new("plantation"));
+    t.hills = false;
+    assert_eq!(bbg.tile_yields(&t).production - base.tile_yields(&t).production, 1.0, "flat plantation");
+    t.hills = true;
+    assert_eq!(bbg.tile_yields(&t).production, base.tile_yields(&t).production, "hills plantation");
+}
