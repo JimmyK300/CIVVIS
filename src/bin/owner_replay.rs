@@ -25,7 +25,7 @@
 use civvis::game::{Action, Game, GameOptions, Item};
 use civvis::name::Name;
 use civvis::owner_replay::{
-    align_owned_plots, apply_decoded_map, blank_game, force_worked_plots, lock_decoded_plots, place_decoded_cities,
+    align_owned_plots, apply_decoded_map, clear_production, take_saved_plots, blank_game, force_worked_plots, lock_decoded_plots, place_decoded_cities,
     place_unit, teleport_unit, DecodedMap,
 };
 use serde::Deserialize;
@@ -827,6 +827,13 @@ fn refusal_reason(game: &Game, cid: u32, it: &Item) -> String {
             if tile.and_then(|t| t.owner_city) != Some(cid) { return "plot not the city's".into(); }
             if tile.is_some_and(|t| t.district.is_some() || t.wonder.is_some()) { return "plot taken".into(); }
             if game.cities[&cid].districts.contains_key(district) { return "city already has it".into(); }
+            let sites = game.district_sites(cid, *district);
+            if sites.is_empty() {
+                return "no site at all in the city (limit per city / empire, excluded or capacity)".into();
+            }
+            if !sites.contains(pos) {
+                return format!("plot not a legal site ({} other sites)", sites.len());
+            }
             "district other".into()
         }
         Item::Building { building } => {
@@ -1154,6 +1161,7 @@ fn main() {
     let force_age = args.iter().any(|a| a == "--force-age");
     let defer_improvements = args.iter().any(|a| a == "--defer-improvements");
     let early_sync = args.iter().any(|a| a == "--early-sync");
+    let save_plots = args.iter().any(|a| a == "--save-plots");
     while game.turn <= turns {
         let t = game.turn;
         let ts = script.turns.get(&t).unwrap_or(&empty);
@@ -1166,6 +1174,19 @@ fn main() {
                 let decoded: DecodedMap = serde_json::from_str(&text).expect("parse --worked map");
                 for d in decoded.cities.iter().filter(|c| c.owner == Some(0)) {
                     if let Some(cid) = city_at(&game, d.x, d.y) {
+                        // --save-plots: the city holds the plots the save
+                        // shows (the border-choice rule was never read from
+                        // the binary); each plot moved is counted.
+                        let (taken, released) = if save_plots { take_saved_plots(&mut game, cid, &decoded, d) } else { (0, 0) };
+                        for _ in 0..taken {
+                            sync.count("plot_from_save_taken");
+                        }
+                        for _ in 0..released {
+                            sync.count("plot_from_save_released");
+                        }
+                        if taken + released > 0 {
+                            events.push(json!({"sync": "plots_from_save", "city": [d.x, d.y], "taken": taken, "released": released}));
+                        }
                         let aligned = align_owned_plots(&mut game, cid, &decoded, d);
                         let ok = force_worked_plots(&mut game, cid, d);
                         // Phase 10: a population mismatch no longer hands the
@@ -1435,6 +1456,11 @@ fn main() {
                 events.push(json!({"produce": p.item, "city": p.city, "error": "no city"}));
                 continue;
             };
+            if p.item == "NONE" {
+                let had = clear_production(&mut game, cid);
+                events.push(json!({"produce": "NONE", "city": p.city, "cleared": had}));
+                continue;
+            }
             match item(&game, &p.item, p.at) {
                 Ok(it) => {
                     let current = game.cities[&cid].queue.first().map(item_key);

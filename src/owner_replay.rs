@@ -186,6 +186,89 @@ pub fn align_owned_plots(game: &mut Game, cid: u32, map: &DecodedMap, city: &Dec
     true
 }
 
+/// Give city `cid` exactly the plots the save shows its decoded city owning
+/// (owner replays, `--save-plots`): a plot the save gives it that is free in
+/// the replay, or held by another city of the same owner, is taken; a plot it
+/// holds that the save gives to nobody or to another city of the same owner is
+/// released. Plots a different owner holds in the replay are left alone. The
+/// city's border bank and its count of culture-taken plots are not touched:
+/// when the border grows stays the engine's, which plot it takes comes from the
+/// save. Returns (taken, released).
+pub fn take_saved_plots(game: &mut Game, cid: u32, map: &DecodedMap, city: &DecodedCity) -> (usize, usize) {
+    let owner = city.owner.unwrap_or(0);
+    let saved: Vec<Pos> = map
+        .plots
+        .iter()
+        .filter(|p| p.owner == Some(owner) && p.city == Some(city.id))
+        .map(|p| crate::hex::offset_to_axial(p.x, p.y))
+        .collect();
+    let save_owner: BTreeMap<Pos, Option<usize>> = map
+        .plots
+        .iter()
+        .map(|p| (crate::hex::offset_to_axial(p.x, p.y), p.owner))
+        .collect();
+    let Some(current) = game.cities.get(&cid).map(|c| c.owned_tiles.clone()) else {
+        return (0, 0);
+    };
+    let centre = game.cities[&cid].pos;
+    let mut taken = 0;
+    for p in &saved {
+        if current.contains(p) {
+            continue;
+        }
+        let holder = game.map.tiles.get(p).and_then(|t| t.owner_city);
+        let free = match holder {
+            None => true,
+            Some(other) => game.cities.get(&other).is_some_and(|c| c.owner == owner && c.pos != *p),
+        };
+        if !free || game.map.tiles.get(p).is_none() {
+            continue;
+        }
+        if let Some(other) = holder {
+            if let Some(c) = game.cities.get_mut(&other) {
+                c.owned_tiles.retain(|q| q != p);
+            }
+        }
+        game.map.tiles.get_mut(p).unwrap().owner_city = Some(cid);
+        game.cities.get_mut(&cid).unwrap().owned_tiles.push(*p);
+        taken += 1;
+    }
+    let mut released = 0;
+    for p in &current {
+        if saved.contains(p) || *p == centre {
+            continue;
+        }
+        // Released only where the save shows the plot unowned or ours.
+        let so = save_owner.get(p).copied().flatten();
+        if so.is_some_and(|o| o != owner) {
+            continue;
+        }
+        if game.map.tiles.get(p).is_some_and(|t| t.district.is_some() || t.wonder.is_some() || t.district_foundation.is_some()) {
+            continue;
+        }
+        game.map.tiles.get_mut(p).unwrap().owner_city = None;
+        game.cities.get_mut(&cid).unwrap().owned_tiles.retain(|q| q != p);
+        released += 1;
+    }
+    (taken, released)
+}
+
+/// Leave city `cid` with nothing in production this turn (owner replays: a
+/// turn with no City_BuildQueue row between two rows of the city). The item
+/// under way keeps its progress in the city's bank; the turn's production goes
+/// to the unassigned pool, which the next item receives (owner game 6, Rome
+/// T27: no row, then the Government Plaza at 26 = 2 x 13 on T28). Returns
+/// whether anything was in production.
+pub fn clear_production(game: &mut Game, cid: u32) -> bool {
+    let Some(city) = game.cities.get_mut(&cid) else { return false };
+    let Some(item) = city.queue.first().cloned() else { return false };
+    let key = Game::item_progress_key(&item);
+    let progress = std::mem::take(&mut city.production);
+    city.production_progress.insert(key, progress);
+    city.queue.clear();
+    true
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct DecodedMap {
     pub width: i32,
