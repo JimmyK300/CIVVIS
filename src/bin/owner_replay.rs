@@ -99,6 +99,12 @@ struct Script {
     /// at T50, which the passive rivals gave the replay at T14).
     #[serde(default)]
     log_moment_counts_by_turn: Option<BTreeMap<u32, BTreeMap<String, i64>>>,
+    /// Phase 12 (`--world-era-from-log`): the turns the world era changed in
+    /// the real game (DynamicEmpires.csv), in order. The replay's passive
+    /// rivals cannot decide the "half the civilizations" countdown trigger,
+    /// so the countdown end is set to the logged turn.
+    #[serde(default)]
+    world_era_change_turns: Vec<u32>,
     /// The order the saves gained techs and civics in (`TECH_*`, `CIVIC_*`):
     /// the owner's research decisions. When given, each turn researches the
     /// first one the replay does not know yet; the logged command is the
@@ -1390,13 +1396,16 @@ fn main() {
     // --gp-effects (phase 12): activated Great People's effects on their turn and plot.
     let gp_effects = args.iter().any(|a| a == "--gp-effects");
     let save_roads = args.iter().any(|a| a == "--save-roads");
+    let world_era_from_log = args.iter().any(|a| a == "--world-era-from-log");
     let route_posts: Vec<(i32, i32, i32, i32, i64, i64)> = arg(&args, "--route-posts")
         .map(|p| serde_json::from_str(&std::fs::read_to_string(p).expect("read --route-posts")).expect("parse --route-posts"))
         .unwrap_or_default();
+    let mut era_at_last_turn = game.world_era;
     while game.turn <= turns {
         let t = game.turn;
         let ts = script.turns.get(&t).unwrap_or(&empty);
         let mut events: Vec<Value> = vec![];
+        let era_at_turn_start = game.world_era;
         // The owner's worked plots for this turn, from the save at its start.
         let mut forced = vec![];
         if let Some(dir) = &worked_dir {
@@ -1453,6 +1462,16 @@ fn main() {
         if !forced.is_empty() {
             events.push(json!({"worked": forced}));
         }
+        if world_era_from_log {
+            // The k-th logged change (k = eras advanced so far) sets the countdown end.
+            if let Some(&end) = script.world_era_change_turns.get(game.world_era) {
+                if game.world_era_countdown_end != Some(end) {
+                    game.world_era_countdown_end = Some(end);
+                    sync.count("world_era_countdown_from_log");
+                    events.push(json!({"sync": "world_era_countdown_end", "turn": end}));
+                }
+            }
+        }
         // Builder orders refused last turn because the plot was not yet ours.
         for imp in std::mem::take(&mut pending_improve) {
             let _ = do_improve(&mut game, &imp, &mut events);
@@ -1474,6 +1493,7 @@ fn main() {
             for (m, n) in held {
                 let excess = n - allowed.get(&m).copied().unwrap_or(0);
                 for _ in 0..excess.max(0) {
+                    let score_before = game.players[0].era_score;
                     if !game.retract_historic_moment(0, &m) {
                         break;
                     }
@@ -1482,6 +1502,14 @@ fn main() {
                         .find(|o| *o != m && game.rules.historic_moments.contains_key(o.as_str()));
                     if let Some(o) = &ordinary {
                         game.award_logged_historic_moment(0, o);
+                    }
+                    // Phase 12: a moment the last tick awarded in the era that
+                    // tick closed is taken back from that era, not from the
+                    // new one (game 6 T31: a world-first found in the T30 tick
+                    // took 4 from the Classical score).
+                    if game.world_era != era_at_last_turn {
+                        game.players[0].era_score = score_before;
+                        sync.count("moment_retracted_after_era_change");
                     }
                     sync.count("moment_world_first_retracted");
                     events.push(json!({"sync": "moment_retracted", "moment": m, "replaced_by": ordinary}));
@@ -1898,6 +1926,7 @@ fn main() {
                               "completed": now != *producing, "production_yield": yield_p}));
         }
         println!("{}", json!({"turn": t, "start": start, "events": events, "end_of_turn": added}));
+        era_at_last_turn = era_at_turn_start;
     }
     if worked_dir.is_some() {
         eprintln!("decoded worked plots applied on {}/{} city-turns", forced_total.0, forced_total.1);
