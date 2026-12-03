@@ -4317,6 +4317,20 @@ pub struct City {
     /// P2.2).
     #[serde(default)]
     pub production_overflow: f64,
+    /// The production yield the city had at the start of its owner's turn.
+    /// The end-of-turn production step puts this into the item, not the
+    /// yield after the turn's own changes (a card slotted, an improvement
+    /// built, citizens moved): in the owner's Online games every
+    /// single-city build-queue step (14 of 14) adds the production of that
+    /// turn's start-of-turn Player_Stats row, never the next row's. `None`
+    /// (founded this turn, old saves) uses the current yield.
+    #[serde(default)]
+    pub turn_start_production: Option<f64>,
+    /// Plots a replay knows the city works after this turn's end (the next
+    /// save's assignment): used when the turn's growth or a Settler changes
+    /// the population, in place of the governor's pick. Cleared each turn.
+    #[serde(default)]
+    pub worked_after_turn: Option<Vec<Pos>>,
     /// Strategic material already committed to paused or active unit builds,
     /// keyed by `item_progress_key`. This prevents production switching from
     /// charging twice while still charging when a build begins, as Civ VI does.

@@ -262,6 +262,18 @@ impl Game {
         }
         self.settle_gold_budget(pid, gold);
         self.players[pid].faith += faith;
+        self.mark_turn_start_production(pid);
+    }
+
+    /// Record every city's production yield as `pid`'s turn starts (see
+    /// `City::turn_start_production`). `begin_turn` calls it; a replay that
+    /// loads the start-of-turn state of a save afterwards (worked plots) calls
+    /// it again.
+    pub fn mark_turn_start_production(&mut self, pid: usize) {
+        for cid in self.player_city_ids(pid) {
+            let p = self.city_yields(cid).production;
+            self.cities.get_mut(&cid).unwrap().turn_start_production = Some(p);
+        }
     }
 
     /// [`Self::turn_science_and_culture`] over all of `pid`'s cities: what
@@ -582,7 +594,9 @@ impl Game {
             Some(Item::Project { project }) if project == "repair_outer_defenses"
         );
         let production_before = self.cities[&cid].production;
-        let base_produced = ys.production;
+        let pop_at_start = self.cities[&cid].pop;
+        // The start-of-turn production (see `City::turn_start_production`).
+        let base_produced = self.cities.get_mut(&cid).unwrap().turn_start_production.take().unwrap_or(ys.production);
         let production_multiplier = {
             let city = &self.cities[&cid];
             self.item_prod_mult(pid, cid, city.queue.first())
@@ -719,6 +733,49 @@ impl Game {
                 city.food = 0.0;
             }
         }
+        // An observed citizen assignment (a mirror's or a replayed save's)
+        // describes the city at its old size: once a Settler or growth has
+        // changed the population this turn, the city places its citizens
+        // afresh, as the game's own governor does (owner replay g4b: the new
+        // citizen otherwise sat unemployed for a phantom +0.5 Gold).
+        let worked_after = self.cities.get_mut(&cid).unwrap().worked_after_turn.take();
+        if self.cities[&cid].pop != pop_at_start
+            && worked_after.as_ref().is_some_and(|w| w.len() as i32 == self.cities[&cid].pop)
+        {
+            Arc::make_mut(&mut self.observed_city_specialists).remove(&cid);
+            Arc::make_mut(&mut self.observed_city_worked_tiles).insert(cid, worked_after.unwrap());
+        } else if self.cities[&cid].pop != pop_at_start && self.observed_city_worked_tiles.contains_key(&cid) {
+            let had_specialists = self.observed_city_specialists.get(&cid).is_some_and(|s| !s.is_empty());
+            let old = Arc::make_mut(&mut self.observed_city_worked_tiles).remove(&cid).unwrap_or_default();
+            Arc::make_mut(&mut self.observed_city_specialists).remove(&cid);
+            // The citizens already placed stay where they are; the new one
+            // takes the governor's pick, a departing one leaves the plot the
+            // governor would give up (owner game g4b, T12 and T17: the save
+            // after a growth keeps the old plots and adds one).
+            if !had_specialists {
+                let pop = self.cities[&cid].pop.max(0) as usize;
+                let fresh = self.city_citizen_plan(cid).worked_tiles;
+                let mut keep: Vec<Pos> = old
+                    .into_iter()
+                    .filter(|p| self.map.tiles.get(p).is_some_and(|t| t.owner_city == Some(cid)))
+                    .collect();
+                if keep.len() > pop {
+                    keep.sort_by_key(|p| !fresh.contains(p));
+                    keep.truncate(pop);
+                }
+                for p in fresh {
+                    if keep.len() >= pop {
+                        break;
+                    }
+                    if !keep.contains(&p) {
+                        keep.push(p);
+                    }
+                }
+                if keep.len() == pop {
+                    Arc::make_mut(&mut self.observed_city_worked_tiles).insert(cid, keep);
+                }
+            }
+        }
         if grew {
             self.apply_growth_pressure(cid);
         }
@@ -779,6 +836,15 @@ impl Game {
             }
         }
         let city_upkeep = self.city_infrastructure_gold_maintenance(&self.cities[&cid]);
+        // Gold and Faith reach the treasury after the city's production,
+        // growth and border steps, from its yields as they now stand: in the
+        // owner's Online games a turn's balance change carries the next
+        // start-of-turn Player_Stats row's Gold and Faith where the two rows
+        // differ (31 Gold and 32 Faith turns), the same row's only on 5.
+        let mut ys = ys;
+        let after = self.city_yields(cid);
+        ys.gold = after.gold;
+        ys.faith = after.faith;
         (ys, city_upkeep, upkeep_updates)
     }
 }

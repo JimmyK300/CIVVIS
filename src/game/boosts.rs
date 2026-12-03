@@ -59,6 +59,41 @@ impl Game {
             }
         };
         *progress += amount.min((cost - *progress).max(0.0));
+        // The boost goes through the same add-progress step as a turn's
+        // Science (binary_rules.md P2.3: AddProgress completes the node when
+        // progress reaches its cost), so a boost that fills the node under
+        // way completes it now, mid-turn, not at the turn's end (owner game
+        // g4b T18: the plantation the owner built that turn needs the
+        // Irrigation its goody-hut Eureka finished).
+        let filled = current == Some(name) && *progress >= cost - 1e-9;
+        if filled {
+            self.complete_current_node_now(pid, techs);
+        }
+    }
+
+    /// Complete the research (or civic) under way at once: what the turn's
+    /// science step does when progress reaches the cost, mid-turn.
+    pub(super) fn complete_current_node_now(&mut self, pid: usize, techs: bool) {
+        let p = &mut self.players[pid];
+        let Some(node) = (if techs { p.research.take() } else { p.civic.take() }) else { return };
+        let first = if techs {
+            p.research_progress = 0.0;
+            p.techs.insert(Name::new(&node))
+        } else {
+            p.civic_progress = 0.0;
+            p.civics.insert(Name::new(&node))
+        };
+        self.note(pid, if techs { "Science" } else { "Culture" }, format!("completed {}", node), None);
+        self.apply_tree_completion(pid, techs, &node, first);
+        if techs {
+            if first {
+                self.share_team_technology_boost(pid, &node);
+            }
+            for city in self.player_city_ids(pid) {
+                self.modernize_unit_queue(pid, city);
+            }
+            self.drop_obsolete_production(pid);
+        }
     }
 
     pub(super) fn node_boost_frac(&self, pid: usize, name: &str, techs: bool) -> f64 {

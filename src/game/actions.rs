@@ -1478,6 +1478,8 @@ impl Game {
             founded_turn: None,
             production_progress: BTreeMap::new(),
             production_overflow: 0.0,
+            turn_start_production: None,
+            worked_after_turn: None,
             strategic_resource_commitments: BTreeMap::new(),
             border_culture: 0.0,
             culture_plots: Some(0),
