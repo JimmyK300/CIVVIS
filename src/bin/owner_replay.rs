@@ -93,6 +93,12 @@ struct Script {
     /// becomes the ordinary moment.
     #[serde(default)]
     log_moment_counts: Option<BTreeMap<String, i64>>,
+    /// Phase 11: the same counts per turn, moments logged before that turn
+    /// only, so a gated moment is held when the log awards it, not at the
+    /// replay's own moment (game 6: "largest civilization by margin" logged
+    /// at T50, which the passive rivals gave the replay at T14).
+    #[serde(default)]
+    log_moment_counts_by_turn: Option<BTreeMap<u32, BTreeMap<String, i64>>>,
     /// The order the saves gained techs and civics in (`TECH_*`, `CIVIC_*`):
     /// the owner's research decisions. When given, each turn researches the
     /// first one the replay does not know yet; the logged command is the
@@ -205,6 +211,10 @@ struct TurnScript {
     /// barbarian camps, suzerains, kills, great people): awarded as logged.
     #[serde(default)]
     moments: Vec<String>,
+    /// Great People the owner recruited this turn (`--gp-from-log`), CIVVIS
+    /// ids (`marcus_licinius_crassus`), from RECRUIT_GREAT_PERSON commands.
+    #[serde(default)]
+    great_people: Vec<String>,
     /// Techs and civics the next save has that this turn's save lacks
     /// (`TECH_*` / `CIVIC_*`): finished at the end of this turn in the real game.
     #[serde(default)]
@@ -526,6 +536,9 @@ struct Sync {
     injected: BTreeMap<String, i64>,
     /// Goody huts whose reward is not yet accounted for.
     hut_credit: i64,
+    /// Gated moments taken back so far, with the ordinary moment given in
+    /// their place (given back when the log reaches them).
+    retracted: BTreeMap<String, Vec<Option<String>>>,
 }
 
 impl Sync {
@@ -851,6 +864,10 @@ fn refusal_reason(game: &Game, cid: u32, it: &Item) -> String {
         Item::Unit { unit } => {
             let spec = &game.rules.units[unit];
             if let Some(t) = &spec.tech { if !p.techs.contains(t) { return format!("tech {t} not known"); } }
+            if let Some(r) = &spec.requires_resource {
+                let have = p.strategic_resources.get(r).copied().unwrap_or(0.0);
+                return format!("needs {} {r}, stock {have}", spec.resource_cost);
+            }
             "unit other".into()
         }
         _ => "other".into(),
@@ -1147,6 +1164,9 @@ fn main() {
             settlers.push(id);
         }
     }
+    if args.iter().any(|a| a == "--gp-from-log") {
+        game.players[0].live_great_person_offers = Some(Default::default());
+    }
     let empty = TurnScript::default();
     let mut want_tech: Option<String> = None;
     let mut tech_bank: BTreeMap<String, f64> = BTreeMap::new();
@@ -1163,6 +1183,13 @@ fn main() {
     let early_sync = args.iter().any(|a| a == "--early-sync");
     let save_plots = args.iter().any(|a| a == "--save-plots");
     let free_buildings_early = args.iter().any(|a| a == "--free-buildings-early");
+    // --gp-from-log: the engine claims no Great Person for the owner on its
+    // own (its claim applies a simplified effect at once, e.g. +175 Gold in
+    // game 6 at T44 that the log never shows); the owner's recruits are
+    // recorded on their logged turn (points, claim count, roster), their
+    // moments come from the log and their effects from the log and the saves
+    // (Gold and Faith lumps, plots, governors, trade slots).
+    let gp_from_log = args.iter().any(|a| a == "--gp-from-log");
     let route_posts: Vec<(i32, i32, i32, i32, i64, i64)> = arg(&args, "--route-posts")
         .map(|p| serde_json::from_str(&std::fs::read_to_string(p).expect("read --route-posts")).expect("parse --route-posts"))
         .unwrap_or_default();
@@ -1218,7 +1245,8 @@ fn main() {
         // retried or deferred improvements in place.
         game.mark_turn_start_production(0);
         // Moments the passive world hands out that the real game did not.
-        if let Some(allowed) = &script.log_moment_counts {
+        let by_turn = script.log_moment_counts_by_turn.as_ref().map(|m| m.get(&t).cloned().unwrap_or_default());
+        if let Some(allowed) = by_turn.as_ref().or(script.log_moment_counts.as_ref()) {
             let held: Vec<(String, i64)> = game.players[0]
                 .counters
                 .iter()
@@ -1239,6 +1267,24 @@ fn main() {
                     }
                     sync.count("moment_world_first_retracted");
                     events.push(json!({"sync": "moment_retracted", "moment": m, "replaced_by": ordinary}));
+                    sync.retracted.entry(m.clone()).or_default().push(ordinary.clone());
+                }
+            }
+            // A gated moment taken back earlier is given back on the turn the
+            // log reaches it.
+            let pending: Vec<String> = sync.retracted.keys().cloned().collect();
+            for m in pending {
+                let held = game.players[0].counters.get(&format!("historic_moment_awards:{m}")).copied().unwrap_or(0);
+                let mut want = allowed.get(&m).copied().unwrap_or(0) - held;
+                while want > 0 {
+                    let Some(ordinary) = sync.retracted.get_mut(&m).and_then(|v| v.pop()) else { break };
+                    if let Some(o) = &ordinary {
+                        game.retract_historic_moment(0, o);
+                    }
+                    game.award_logged_historic_moment(0, &m);
+                    sync.count("moment_gated_given_back");
+                    events.push(json!({"sync": "moment_given_back", "moment": m, "ordinary_taken": ordinary}));
+                    want -= 1;
                 }
             }
         }
@@ -1246,6 +1292,23 @@ fn main() {
             let ok = game.award_logged_historic_moment(0, m);
             sync.count(if ok { "moment_from_log" } else { "moment_from_log_refused" });
             events.push(json!({"sync": "moment", "moment": m, "ok": ok}));
+        }
+        if gp_from_log {
+            for id in &ts.great_people {
+                let Some(spec) = game.rules.great_people.get(id.as_str()).cloned() else {
+                    events.push(json!({"sync": "great_person", "id": id, "error": "not in the roster"}));
+                    continue;
+                };
+                let kind = spec.kind.to_string();
+                let cost = game.gp_cost(0, &kind);
+                let points = game.players[0].gpp.get(&kind).copied().unwrap_or(0.0);
+                game.players[0].gpp.insert(kind.clone(), (points - cost).max(0.0));
+                *game.players[0].gp_claimed.entry(kind.clone()).or_insert(0) += 1;
+                game.players[0].great_people.push(id.clone());
+                game.retired_great_people.insert(id.clone());
+                sync.count(if points + 1e-9 >= cost { "great_person_recruited" } else { "great_person_recruited_points_short" });
+                events.push(json!({"sync": "great_person", "id": id, "kind": kind, "points": points, "cost": cost}));
+            }
         }
         // Phase 10 sync: the human's decisions from the save at this turn's start.
         // Phase 11 (--early-sync): the decisions the save at t + 1 shows were
