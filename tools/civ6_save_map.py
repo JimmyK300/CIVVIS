@@ -440,6 +440,44 @@ def city_worked_plots(blob: bytes, towns: list[dict], width: int = 96, height: i
     return out
 
 
+def units(blob: bytes, names: dict[int, tuple[str, str]]) -> list[list[dict]]:
+    """Every player's units, in seat order (player 0 first): one list per player.
+
+    Unit record (offsets from the record start): int32 slot, int32 28, uint32
+    unit id (= creation serial << 16 | slot; the id AStar_GC.log prints),
+    uint32 unit-type hash, int32 (class-like value), int32 -1, int32 x2, y2
+    (-9999 when none), int32 x, int32 y; byte +93 is the builder's charges
+    left. A player's records are contiguous (about 8.4 KB each); a new
+    player's block starts where the slot does not rise.
+    Verified on the owner's six games (2026-12-03): the human's position in
+    save t equals the first AStar_GC.log "from" plot of turn t for 1,704 of
+    1,707 unit-turns (the other three are one plot off); every creation
+    serial 1..N of the human appears in a save or the AStar log; builder
+    charges never rise from one save to the next (charge byte: inferred from
+    single-builder save diffs, g6 T46-51)."""
+    kinds = {h: t for h, (t, k) in names.items() if k == "KIND_UNIT"}
+    sig = struct.pack("<i", 28)
+    found, i = [], 0
+    while (i := blob.find(sig, i)) >= 0:
+        o = i + 4
+        if i >= 4 and o + 32 <= len(blob):
+            slot = struct.unpack_from("<i", blob, i - 4)[0]
+            uid, h = struct.unpack_from("<II", blob, o)
+            if h in kinds and 0 <= slot < 65536 and uid & 0xFFFF == slot and uid >> 16:
+                x, y = struct.unpack_from("<ii", blob, o + 24)
+                if 0 <= x < 256 and 0 <= y < 256:
+                    found.append({"offset": i - 4, "id": uid, "type": kinds[h], "x": x, "y": y,
+                                  "charges": blob[i - 4 + 93] if i - 4 + 93 < len(blob) else None})
+        i += 1
+    blocks: list[list[dict]] = []
+    for r in found:
+        if blocks and r["offset"] - blocks[-1][-1]["offset"] <= 40000 and                 (r["id"] & 0xFFFF) > (blocks[-1][-1]["id"] & 0xFFFF):
+            blocks[-1].append(r)
+        else:
+            blocks.append([r])
+    return blocks
+
+
 def river_rv(mask: int) -> int:
     """Civ 6 edge mask (bit 0 = NE) -> the CIVVIS mirror's ``rv`` (bit 0 = E)."""
     return ((mask >> 1) | ((mask & 1) << 5)) & 0x3F
