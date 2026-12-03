@@ -4326,6 +4326,12 @@ pub struct City {
     /// (founded this turn, old saves) uses the current yield.
     #[serde(default)]
     pub turn_start_production: Option<f64>,
+    /// The owner's cards and government as its turn started: the item
+    /// multiplier of the end-of-turn production step is taken with them, as
+    /// the production itself is (owner game 6 T25: the Settler gains
+    /// (13 + 7) x 1.0 on the turn the cards changed and 13 x 1.5 the next).
+    #[serde(default)]
+    pub turn_start_cards: Option<(BTreeSet<Name>, Option<String>)>,
     /// Plots a replay knows the city works after this turn's end (the next
     /// save's assignment): used when the turn's growth or a Settler changes
     /// the population, in place of the governor's pick. Cleared each turn.

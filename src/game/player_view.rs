@@ -647,6 +647,7 @@ fn public_city(c: &RememberedCity) -> City {
         production_progress: Default::default(),
         production_overflow: 0.0,
         turn_start_production: None,
+        turn_start_cards: None,
         worked_after_turn: None,
         strategic_resource_commitments: Default::default(),
         border_culture: 0.0,

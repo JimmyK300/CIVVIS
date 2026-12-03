@@ -1479,6 +1479,7 @@ impl Game {
             production_progress: BTreeMap::new(),
             production_overflow: 0.0,
             turn_start_production: None,
+            turn_start_cards: None,
             worked_after_turn: None,
             strategic_resource_commitments: BTreeMap::new(),
             border_culture: 0.0,

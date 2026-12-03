@@ -272,7 +272,10 @@ impl Game {
     pub fn mark_turn_start_production(&mut self, pid: usize) {
         for cid in self.player_city_ids(pid) {
             let p = self.city_yields(cid).production;
-            self.cities.get_mut(&cid).unwrap().turn_start_production = Some(p);
+            let cards = (self.players[pid].policies.clone(), self.players[pid].government.clone());
+            let city = self.cities.get_mut(&cid).unwrap();
+            city.turn_start_production = Some(p);
+            city.turn_start_cards = Some(cards);
         }
     }
 
@@ -597,9 +600,26 @@ impl Game {
         let pop_at_start = self.cities[&cid].pop;
         // The start-of-turn production (see `City::turn_start_production`).
         let base_produced = self.cities.get_mut(&cid).unwrap().turn_start_production.take().unwrap_or(ys.production);
-        let production_multiplier = {
-            let city = &self.cities[&cid];
-            self.item_prod_mult(pid, cid, city.queue.first())
+        // With the cards and government of the turn's start (see
+        // `City::turn_start_cards`).
+        let production_multiplier = match self.cities.get_mut(&cid).unwrap().turn_start_cards.take() {
+            Some((cards, government))
+                if cards != self.players[pid].policies || government != self.players[pid].government =>
+            {
+                let now_cards = std::mem::replace(&mut self.players[pid].policies, cards);
+                let now_government = std::mem::replace(&mut self.players[pid].government, government);
+                let m = {
+                    let city = &self.cities[&cid];
+                    self.item_prod_mult(pid, cid, city.queue.first())
+                };
+                self.players[pid].policies = now_cards;
+                self.players[pid].government = now_government;
+                m
+            }
+            _ => {
+                let city = &self.cities[&cid];
+                self.item_prod_mult(pid, cid, city.queue.first())
+            }
         };
         // A running district project's per-turn conversion is part of
         // `city_yields` now (it is a city yield the host lists in the city's
@@ -738,10 +758,17 @@ impl Game {
         // changed the population this turn, the city places its citizens
         // afresh, as the game's own governor does (owner replay g4b: the new
         // citizen otherwise sat unemployed for a phantom +0.5 Gold).
+        // A replay that knows where the citizens stand at the turn's end (the
+        // next save) puts them there now, whether or not the population
+        // changed: the owner's citizen moves during the turn count for the
+        // Gold and Faith paid below, not for this turn's food and production,
+        // which were taken from the turn's start above (owner game g4b T18:
+        // the citizen moved onto that turn's new plantation is paid its 2 Gold).
         let worked_after = self.cities.get_mut(&cid).unwrap().worked_after_turn.take();
-        if self.cities[&cid].pop != pop_at_start
-            && worked_after.as_ref().is_some_and(|w| w.len() as i32 == self.cities[&cid].pop)
-        {
+        let worked_after = worked_after.filter(|w| {
+            w.iter().all(|p| self.map.tiles.get(p).is_some_and(|t| t.owner_city == Some(cid)))
+        });
+        if worked_after.as_ref().is_some_and(|w| w.len() as i32 == self.cities[&cid].pop) {
             Arc::make_mut(&mut self.observed_city_specialists).remove(&cid);
             Arc::make_mut(&mut self.observed_city_worked_tiles).insert(cid, worked_after.unwrap());
         } else if self.cities[&cid].pop != pop_at_start && self.observed_city_worked_tiles.contains_key(&cid) {

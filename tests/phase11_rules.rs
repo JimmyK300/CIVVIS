@@ -176,3 +176,30 @@ fn a_boost_that_fills_the_research_under_way_completes_it_at_once() {
     assert!(g.players[0].techs.contains(&Name::new("irrigation")), "Irrigation known mid-turn");
     assert!(g.players[0].research.is_none());
 }
+
+/// The item multiplier of the end-of-turn production step is taken with the
+/// cards in force when the turn began, like the production itself. Owner game
+/// 6, Rome T25 (City_BuildQueue): the Settler gains 20 = (13 + 7 overflow)
+/// x 1.0 on the turn the cards changed, then 19.5 = 13 x 1.5 on T26.
+#[test]
+fn a_card_slotted_during_the_turn_does_not_multiply_that_turns_production() {
+    let mut g = game(515);
+    let cid = capital(&mut g);
+    let item = Item::Unit { unit: Name::new("settler") };
+    {
+        let c = g.cities.get_mut(&cid).unwrap();
+        c.pop = 2;
+        c.queue = vec![item.clone()];
+        c.production = 0.0;
+        c.production_overflow = 0.0;
+    }
+    g.mark_turn_start_production(0);
+    let p0 = g.city_yields(cid).production;
+    let m0 = g.item_prod_mult(0, cid, Some(&item));
+    g.players[0].policies.insert(Name::new("colonization"));
+    let m1 = g.item_prod_mult(0, cid, Some(&item));
+    assert!(m1 > m0, "Colonization must raise the Settler multiplier ({m0} -> {m1})");
+    advance(&mut g);
+    let got = g.cities[&cid].production;
+    assert!((got - p0 * m0).abs() < 1e-6, "Settler gained {got}: start-of-turn {p0} x {m0}, not x {m1}");
+}
