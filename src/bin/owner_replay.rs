@@ -795,7 +795,11 @@ fn do_improve(game: &mut Game, imp: &Improve, events: &mut Vec<Value>) -> Option
     let r = game.apply(0, &Action::Improve { unit, improvement: Name::new(&what) });
     let pos = civvis::hex::offset_to_axial(imp.x, imp.y);
     let ours = game.map.tiles.get(&pos).and_then(|t| t.owner_city).is_some_and(|c| game.cities.get(&c).is_some_and(|c| c.owner == 0));
-    let deferred = r.is_err() && !ours;
+    // Any refusal is tried once more at the start of the next turn (phase 10:
+    // a plot not yet ours; phase 11: also a tech the owner had by mid-turn
+    // that the replay gets at the turn's end, g4b T18's plantation).
+    let deferred = r.is_err();
+    let _ = ours;
     events.push(json!({"improve": [imp.x, imp.y], "what": what, "ok": r.is_ok(),
                        "builder_supplied_by_log": supplied, "deferred_to_next_turn": deferred,
                        "err": r.err().map(|e| format!("{e:?}"))}));
@@ -857,6 +861,76 @@ fn tree_node(game: &Game, civ6: &str, tech: bool) -> String {
         ("CIVIC_", civvis_node_name(&game.rules.civics, civ6, "CIVIC_"))
     };
     found.unwrap_or_else(|| short(civ6, prefix))
+}
+
+/// The human's decisions as one save has them: city-states and envoys,
+/// governors, Great-Person trade slots, government and cards (refused ones
+/// stay pending and are retried on every call). `t` is the turn whose start
+/// the save shows: a governor first seen there counts as assigned on t - 1.
+#[allow(clippy::too_many_arguments)]
+fn apply_decisions(
+    game: &mut Game,
+    sync: &mut Sync,
+    ts: &TurnScript,
+    t: u32,
+    pending_government: &mut Option<String>,
+    want_policies: &mut Vec<Name>,
+    events: &mut Vec<Value>,
+) {
+    // Phase 10 sync: the human's decisions from the save at this turn's start.
+    let envoys_synced = match &ts.city_states {
+        Some(list) => {
+            sync_city_states(game, sync, list, events);
+            true
+        }
+        None => false,
+    };
+    if let Some(list) = &ts.governors {
+        sync_governors(game, sync, list, t, envoys_synced, events);
+    }
+    if let Some(n) = ts.great_person_trade_capacity {
+        let slot = game.players[0].counters.entry("great_person_trade_capacity".into()).or_default();
+        if *slot != n {
+            *slot = n;
+            sync.count("great_person_trade_capacity");
+            events.push(json!({"sync": "great_person_trade_capacity", "value": n}));
+        }
+    }
+    // Government and cards scheduled for this turn are in force from its
+    // start: a change made during turn c is already in the logged
+    // start-of-turn stats of turn c + 1, which is where the script puts it.
+    // A refused government change (the replay's civic not in yet) stays
+    // pending and is tried again each turn.
+    if let Some(gov) = &ts.government {
+        *pending_government = Some(gov.clone());
+    }
+    if let Some(gov) = pending_government.clone() {
+        let r = game.apply(0, &Action::Government { government: Name::new(&short(&gov, "GOVERNMENT_")) });
+        if r.is_ok() || game.players[0].government.as_deref() == Some(short(&gov, "GOVERNMENT_").as_str()) {
+            *pending_government = None;
+        }
+        events.push(json!({"government": gov, "ok": r.is_ok(), "err": r.err().map(|e| format!("{e:?}"))}));
+    }
+    // A turn's `policies` is the whole card set in force from then on:
+    // cards no longer listed are unslotted first (a swap such as
+    // Colonization for Urban Planning), cards already slotted stay. The
+    // set is remembered, and cards refused (no slot yet, the government
+    // still pending) are tried again every turn.
+    if !ts.policies.is_empty() {
+        *want_policies = ts.policies.iter().map(|p| Name::new(&short(p, "POLICY_"))).collect();
+        let gone: Vec<Name> = game.players[0].policies.iter().copied().filter(|p| !want_policies.contains(p)).collect();
+        for policy in gone {
+            let r = game.apply(0, &Action::UnslotPolicy { policy });
+            events.push(json!({"unslot": policy.as_str(), "ok": r.is_ok(), "err": r.err().map(|e| format!("{e:?}"))}));
+        }
+    }
+    for name in want_policies.clone() {
+        if game.players[0].policies.contains(&name) {
+            continue;
+        }
+        let r = game.apply(0, &Action::SlotPolicy { policy: name });
+        events.push(json!({"policy": name.as_str(), "ok": r.is_ok(), "err": r.err().map(|e| format!("{e:?}"))}));
+    }
 }
 
 fn main() {
@@ -1079,6 +1153,7 @@ fn main() {
     let mut want_policies: Vec<Name> = vec![];
     let force_age = args.iter().any(|a| a == "--force-age");
     let defer_improvements = args.iter().any(|a| a == "--defer-improvements");
+    let early_sync = args.iter().any(|a| a == "--early-sync");
     while game.turn <= turns {
         let t = game.turn;
         let ts = script.turns.get(&t).unwrap_or(&empty);
@@ -1113,6 +1188,10 @@ fn main() {
             let _ = do_improve(&mut game, &imp, &mut events);
             sync.count("improvement_deferred");
         }
+        // The production this turn's end puts into each item is the
+        // start-of-turn yield: with the save's worked plots and last turn's
+        // retried or deferred improvements in place.
+        game.mark_turn_start_production(0);
         // Moments the passive world hands out that the real game did not.
         if let Some(allowed) = &script.log_moment_counts {
             let held: Vec<(String, i64)> = game.players[0]
@@ -1144,23 +1223,13 @@ fn main() {
             events.push(json!({"sync": "moment", "moment": m, "ok": ok}));
         }
         // Phase 10 sync: the human's decisions from the save at this turn's start.
-        let envoys_synced = match &ts.city_states {
-            Some(list) => {
-                sync_city_states(&mut game, &mut sync, list, &mut events);
-                true
-            }
-            None => false,
-        };
-        if let Some(list) = &ts.governors {
-            sync_governors(&mut game, &mut sync, list, t, envoys_synced, &mut events);
-        }
-        if let Some(n) = ts.great_person_trade_capacity {
-            let slot = game.players[0].counters.entry("great_person_trade_capacity".into()).or_default();
-            if *slot != n {
-                *slot = n;
-                sync.count("great_person_trade_capacity");
-                events.push(json!({"sync": "great_person_trade_capacity", "value": n}));
-            }
+        // Phase 11 (--early-sync): the decisions the save at t + 1 shows were
+        // made during turn t, so they are applied just before turn t's tick
+        // (below) and only the retries of refused cards and governments run here.
+        if early_sync && t > 1 {
+            apply_decisions(&mut game, &mut sync, &empty, t, &mut pending_government, &mut want_policies, &mut events);
+        } else {
+            apply_decisions(&mut game, &mut sync, ts, t, &mut pending_government, &mut want_policies, &mut events);
         }
         if let Some(list) = &ts.dedications {
             for d in list {
@@ -1186,41 +1255,6 @@ fn main() {
                     events.push(json!({"sync": "age_forced", "age": age}));
                 }
             }
-        }
-        // Government and cards scheduled for this turn are in force from its
-        // start: a change made during turn c is already in the logged
-        // start-of-turn stats of turn c + 1, which is where the script puts it.
-        // A refused government change (the replay's civic not in yet) stays
-        // pending and is tried again each turn.
-        if let Some(gov) = &ts.government {
-            pending_government = Some(gov.clone());
-        }
-        if let Some(gov) = pending_government.clone() {
-            let r = game.apply(0, &Action::Government { government: Name::new(&short(&gov, "GOVERNMENT_")) });
-            if r.is_ok() || game.players[0].government.as_deref() == Some(short(&gov, "GOVERNMENT_").as_str()) {
-                pending_government = None;
-            }
-            events.push(json!({"government": gov, "ok": r.is_ok(), "err": r.err().map(|e| format!("{e:?}"))}));
-        }
-        // A turn's `policies` is the whole card set in force from then on:
-        // cards no longer listed are unslotted first (a swap such as
-        // Colonization for Urban Planning), cards already slotted stay. The
-        // set is remembered, and cards refused (no slot yet, the government
-        // still pending) are tried again every turn.
-        if !ts.policies.is_empty() {
-            want_policies = ts.policies.iter().map(|p| Name::new(&short(p, "POLICY_"))).collect();
-            let gone: Vec<Name> = game.players[0].policies.iter().copied().filter(|p| !want_policies.contains(p)).collect();
-            for policy in gone {
-                let r = game.apply(0, &Action::UnslotPolicy { policy });
-                events.push(json!({"unslot": policy.as_str(), "ok": r.is_ok(), "err": r.err().map(|e| format!("{e:?}"))}));
-            }
-        }
-        for name in want_policies.clone() {
-            if game.players[0].policies.contains(&name) {
-                continue;
-            }
-            let r = game.apply(0, &Action::SlotPolicy { policy: name });
-            events.push(json!({"policy": name.as_str(), "ok": r.is_ok(), "err": r.err().map(|e| format!("{e:?}"))}));
         }
         let start = snapshot(&game);
         // Foundings: any settler of ours, moved to the logged plot.
@@ -1352,6 +1386,18 @@ fn main() {
                 events.push(json!({"civic": civic, "ok": ok, "err": err, "banked": banked}));
             }
         }
+        // A node a boost completed mid-turn leaves the slot empty: the saves'
+        // order picks the next one before the cheapest-node fallback.
+        if game.players[0].research.is_none() {
+            if let Some(n) = next_in(&script.tech_order, "TECH_", &game.players[0].techs.iter().copied().collect(), true, &game) {
+                let _ = switch_node(&mut game, &mut tech_bank, &n, true);
+            }
+        }
+        if game.players[0].civic.is_none() {
+            if let Some(n) = next_in(&script.civic_order, "CIVIC_", &game.players[0].civics.iter().copied().collect(), false, &game) {
+                let _ = switch_node(&mut game, &mut civic_bank, &n, false);
+            }
+        }
         if game.players[0].research.is_none() {
             if let Some(t) = cheapest(&game, true) {
                 let ok = game.apply(0, &Action::Research { tech: t.clone() }).is_ok();
@@ -1426,6 +1472,28 @@ fn main() {
             .filter(|(_, c)| c.owner == 0)
             .map(|(id, c)| (*id, (c.production, c.queue.first().map(item_key), game.city_yields_model(*id).production)))
             .collect();
+        // The next save's worked plots: where the citizens stand after this
+        // turn's growth (used by the engine only if the population changes).
+        if let Some(dir) = &worked_dir {
+            let path = std::path::Path::new(dir).join(format!("map{:02}.json", t + 1));
+            if let Ok(text) = std::fs::read_to_string(&path) {
+                let decoded: DecodedMap = serde_json::from_str(&text).expect("parse --worked map");
+                for d in decoded.cities.iter().filter(|c| c.owner == Some(0)) {
+                    if let Some(cid) = city_at(&game, d.x, d.y) {
+                        let plots = d.citizen_plots();
+                        let owned = plots.iter().all(|p| game.map.tiles.get(p).and_then(|t| t.owner_city) == Some(cid));
+                        if owned {
+                            game.cities.get_mut(&cid).unwrap().worked_after_turn = Some(plots);
+                        }
+                    }
+                }
+            }
+        }
+        if early_sync {
+            if let Some(next) = script.turns.get(&(t + 1)) {
+                apply_decisions(&mut game, &mut sync, next, t + 1, &mut pending_government, &mut want_policies, &mut events);
+            }
+        }
         if !advance(&mut game) {
             eprintln!("game refused to advance at turn {t}");
             break;
